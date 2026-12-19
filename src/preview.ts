@@ -45,6 +45,7 @@ async function render(t: Tab, isMd: boolean) {
     body.className = 'md'
     try {
       const md = await getMd()
+      if (activeTab()?.id !== t.id || !settings.preview) return
       body.innerHTML = md.render(text)
     } catch {
       body.textContent = text

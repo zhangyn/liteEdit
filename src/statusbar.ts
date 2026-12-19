@@ -55,7 +55,7 @@ export function refreshStatus() {
 export function initStatusbar(onEncodingChanged: () => void) {
   el('st-eol').addEventListener('click', () => {
     const tab = activeTab()
-    if (!tab) return
+    if (!tab || tab.hex) return
     showPopupOn(el('st-eol'), (['CRLF', 'LF', 'CR'] as const).map((k) => ({
       label: k,
       checked: EOL_LABELS[tab.eol] === k,
@@ -68,7 +68,7 @@ export function initStatusbar(onEncodingChanged: () => void) {
 
   el('st-enc').addEventListener('click', () => {
     const tab = activeTab()
-    if (!tab) return
+    if (!tab || tab.hex) return
     const encItems = (Object.keys(ENC_LABELS) as EncName[]).map((e) => ({
       label: ENC_LABELS[e],
       checked: tab.encoding === e,

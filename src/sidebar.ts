@@ -29,22 +29,31 @@ function badgeFor(name: string): { text: string; color: string } {
   return { text: ext.toUpperCase(), color: BADGE_COLORS[ext] ?? '#6e7781' }
 }
 
+function isUnderRoot(p: string, r: string): boolean {
+  const pn = p.replace(/\//g, '\\').toLowerCase()
+  const rn = r.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  return pn === rn || pn.startsWith(rn + '\\')
+}
+
 /** 激活标签变化 → 根目录跟随其所在文件夹,并高亮该文件 */
 export function sidebarFollow(t: Tab) {
   activeFile = t.path
   if (!t.path) return renderTree()
   const dir = dirname(t.path)
-  if (!root || !t.path.toLowerCase().startsWith(root.toLowerCase())) {
+  if (!root || !isUnderRoot(t.path, root)) {
     root = dir
     renderTree()
     return
   }
   // 确保祖先目录处于展开状态
+  const rootNorm = root.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
   let cur = dir
   const parts: string[] = []
-  while (cur.toLowerCase() !== (root ?? '').toLowerCase() && cur.length > (root?.length ?? 0)) {
+  while (cur.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() !== rootNorm) {
+    const next = dirname(cur)
+    if (next === cur || next.length >= cur.length) break
     parts.push(cur)
-    cur = dirname(cur)
+    cur = next
   }
   for (const p of parts) expanded.add(p)
   renderTree()
@@ -169,7 +178,7 @@ async function toggleDir(node: HTMLElement, path: string, depth: number) {
   childBox.className = 'tree-children'
   node.after(childBox)
   await renderLevel(childBox, path, depth + 1, renderGen)
-  if (!childBox.childElementCount) {
+  if (!childBox.querySelector('.tree-node')) {
     const empty = document.createElement('div')
     empty.className = 'tree-node'
     empty.style.cssText = `padding-left:${8 + (depth + 1) * 14}px;color:var(--fg-dim)`
@@ -232,19 +241,28 @@ function inlineInput(node: HTMLElement, initial: string, commit: (v: string) => 
 
 function startCreate(dir: string, isDir: boolean) {
   expanded.add(dir)
-  void renderTree().then(() => {
-    // 找到目标目录节点,在其子级容器顶部插入输入节点
-    const dirNode = el('filetree').querySelector(`.tree-node[data-path="${CSS.escape(dir)}"]`) as HTMLElement | null
-    if (!dirNode) return
-    let container = dirNode.nextElementSibling as HTMLElement | null
-    if (!container || !container.classList.contains('tree-children')) {
-      void toggleDir(dirNode, dir, depthOf(dirNode))
-      container = dirNode.nextElementSibling as HTMLElement | null
+  void renderTree().then(async () => {
+    const isRoot = !!root && dir.replace(/\//g, '\\').toLowerCase() === root.replace(/\//g, '\\').toLowerCase()
+    let container: HTMLElement | null = null
+    let parentDepth = -1
+    if (isRoot) {
+      container = el('filetree')
+    } else {
+      // 找到目标目录节点,在其子级容器顶部插入输入节点
+      const dirNode = el('filetree').querySelector(`.tree-node[data-path="${CSS.escape(dir)}"]`) as HTMLElement | null
+      if (!dirNode) return
+      parentDepth = depthOf(dirNode)
+      let next = dirNode.nextElementSibling as HTMLElement | null
+      if (!next || !next.classList.contains('tree-children')) {
+        await toggleDir(dirNode, dir, parentDepth)
+        next = dirNode.nextElementSibling as HTMLElement | null
+      }
+      container = next
     }
     if (!container) return
     const holder = document.createElement('div')
     holder.className = 'tree-node'
-    holder.style.paddingLeft = (depthOf(dirNode) + 1) * 14 + 8 + 'px'
+    holder.style.paddingLeft = (parentDepth + 1) * 14 + 8 + 'px'
     const input = document.createElement('input')
     input.placeholder = isDir ? '文件夹名称' : '文件名'
     holder.appendChild(input)
@@ -257,7 +275,8 @@ function startCreate(dir: string, isDir: boolean) {
       const v = input.value.trim()
       holder.remove()
       if (!ok || !v) return
-      const target = dir + '\\' + v
+      const sep = dir.includes('\\') || !dir.includes('/') ? '\\' : '/'
+      const target = dir.endsWith('\\') || dir.endsWith('/') ? dir + v : dir + sep + v
       try {
         if (isDir) await ipc.createDir(target)
         else await ipc.createFile(target)

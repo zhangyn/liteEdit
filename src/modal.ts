@@ -1,6 +1,9 @@
-/** 应用内模态对话框(原生 dialog 不支持三按钮,自绘统一主题) */
+/** 应用内模态对话框(原生 dialog 不支持三按钮,自绘统一主题;串行队列防并发覆盖导致 Promise 悬挂) */
 
-function build(msg: string, buttons: { label: string; primary?: boolean; value: string }[]): Promise<string> {
+let modalQueue: Promise<unknown> = Promise.resolve()
+let activeCancel: (() => void) | null = null
+
+function showModal(msg: string, buttons: { label: string; primary?: boolean; value: string }[]): Promise<string> {
   return new Promise((resolve) => {
     const layer = document.getElementById('modal-layer')!
     layer.innerHTML = ''
@@ -13,22 +16,51 @@ function build(msg: string, buttons: { label: string; primary?: boolean; value: 
     p.textContent = msg
     const btns = document.createElement('div')
     btns.className = 'modal-btns'
+
+    let settled = false
+    const finish = (val: string) => {
+      if (settled) return
+      settled = true
+      document.removeEventListener('keydown', onKey, true)
+      activeCancel = null
+      layer.classList.remove('visible')
+      layer.innerHTML = ''
+      resolve(val)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        finish('cancel')
+      }
+    }
+    activeCancel = () => finish('cancel')
+
     for (const b of buttons) {
       const el = document.createElement('button')
       el.textContent = b.label
       if (b.primary) el.classList.add('primary')
-      el.addEventListener('click', () => {
-        layer.classList.remove('visible')
-        layer.innerHTML = ''
-        resolve(b.value)
-      })
+      el.addEventListener('click', () => finish(b.value))
       btns.appendChild(el)
     }
     box.append(p, btns)
     mask.appendChild(box)
     layer.appendChild(mask)
     layer.classList.add('visible')
+    document.addEventListener('keydown', onKey, true)
+    btns.querySelector<HTMLButtonElement>('button.primary')?.focus()
   })
+}
+
+function build(msg: string, buttons: { label: string; primary?: boolean; value: string }[]): Promise<string> {
+  const run = () => showModal(msg, buttons)
+  const next = modalQueue.then(run, run)
+  modalQueue = next.catch(() => {})
+  return next
+}
+
+export function closeModal() {
+  activeCancel?.()
 }
 
 export function confirmModal(msg: string, okLabel = '确定'): Promise<boolean> {

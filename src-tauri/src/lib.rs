@@ -3,10 +3,96 @@ mod menu;
 
 use tauri::{Emitter, Manager};
 
+/// 恢复最小化并将窗口强制提到屏幕最前(绕过 Windows 前台锁,解决双击关联文件仍被遮挡/最小化问题)
+fn bring_to_front(w: &tauri::WebviewWindow) {
+    if w.is_minimized().unwrap_or(false) {
+        let _ = w.unminimize();
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = w.hwnd() {
+        use std::ffi::c_void;
+        type HWND = *mut c_void;
+        type DWORD = u32;
+        type BOOL = i32;
+
+        const SW_SHOW: i32 = 5;
+        const SW_RESTORE: i32 = 9;
+        const HWND_TOPMOST: HWND = -1isize as HWND;
+        const HWND_NOTOPMOST: HWND = -2isize as HWND;
+        const SWP_NOSIZE: u32 = 0x0001;
+        const SWP_NOMOVE: u32 = 0x0002;
+        const SWP_SHOWWINDOW: u32 = 0x0040;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn IsIconic(hwnd: HWND) -> BOOL;
+            fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
+            fn GetForegroundWindow() -> HWND;
+            fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut DWORD) -> DWORD;
+            fn GetCurrentThreadId() -> DWORD;
+            fn AttachThreadInput(id_attach: DWORD, id_attach_to: DWORD, attach: BOOL) -> BOOL;
+            fn BringWindowToTop(hwnd: HWND) -> BOOL;
+            fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+            fn SetWindowPos(
+                hwnd: HWND,
+                after: HWND,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                flags: u32,
+            ) -> BOOL;
+            fn SwitchToThisWindow(hwnd: HWND, alt_tab: BOOL);
+        }
+
+        let raw = hwnd.0 as HWND;
+        unsafe {
+            let minimized = IsIconic(raw) != 0;
+            if minimized {
+                // SwitchToThisWindow 同步退出最小化并切前台,避免 SW_RESTORE 动画期间 SetForegroundWindow 被忽略
+                SwitchToThisWindow(raw, 1);
+                ShowWindow(raw, SW_RESTORE);
+            } else {
+                ShowWindow(raw, SW_SHOW);
+            }
+            let fg = GetForegroundWindow();
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if !fg.is_null() {
+                GetWindowThreadProcessId(fg, std::ptr::null_mut())
+            } else {
+                0
+            };
+            let attached =
+                fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+            // 临时置顶再取消,确保从后台/最小化唤醒时一定浮到所有普通窗口最上方且不永久置顶
+            SetWindowPos(raw, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetWindowPos(
+                raw,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            BringWindowToTop(raw);
+            if SetForegroundWindow(raw) == 0 {
+                SwitchToThisWindow(raw, 1);
+            }
+            if attached {
+                AttachThreadInput(cur_tid, fg_tid, 0);
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // single-instance 需最先注册:二次启动携带文件参数时,聚焦原窗口并转发
+        // single-instance 需最先注册:二次启动携带文件参数时,恢复并置顶原窗口再转发
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let files: Vec<String> = args
                 .iter()
@@ -15,7 +101,7 @@ pub fn run() {
                 .map(|a| commands::normalize_path(a))
                 .collect();
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_focus();
+                bring_to_front(&w);
                 let _ = w.emit("open://files", &files);
             }
         }))
@@ -34,10 +120,14 @@ pub fn run() {
             commands::app_version,
             set_menu_checks,
             set_menu_visible,
+            set_recent_files,
         ])
         .setup(|app| {
             let m = menu::build(app.handle())?;
             app.set_menu(m)?;
+            if let Some(w) = app.get_webview_window("main") {
+                bring_to_front(&w);
+            }
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -86,4 +176,12 @@ fn set_menu_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+/// 同步"文件 → 最近打开的文件"原生子菜单
+#[tauri::command]
+fn set_recent_files(app: tauri::AppHandle, files: Vec<String>) -> Result<(), String> {
+    use tauri::State;
+    let ms: State<menu::MenuState> = app.state();
+    menu::update_recents(&ms, &files).map_err(|e| e.to_string())
 }

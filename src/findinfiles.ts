@@ -68,13 +68,19 @@ export function openFindInFilesDialog() {
     const extRaw = (box.querySelector('#fif-exts') as HTMLInputElement).value.trim()
     const exts = new Set(extRaw ? extRaw.split(/[,;\s]+/).map((x) => x.replace(/^\./, '').toLowerCase()).filter(Boolean) : [])
     const subdirs = (box.querySelector('#fif-subdirs') as HTMLInputElement).checked
+    const caseSensitive = (box.querySelector('#fif-case') as HTMLInputElement).checked
+    const useRegex = (box.querySelector('#fif-regex') as HTMLInputElement).checked
     close()
-    void runSearch(pattern, scope, (box.querySelector('#fif-case') as HTMLInputElement).checked, (box.querySelector('#fif-regex') as HTMLInputElement).checked, exts, subdirs)
+    void runSearch(pattern, scope, caseSensitive, useRegex, exts, subdirs)
   }
   box.querySelector('#fif-start')!.addEventListener('click', start)
   input.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') start()
     else if (ev.key === 'Escape') close()
+    ev.stopPropagation()
+  })
+  box.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') close()
     ev.stopPropagation()
   })
 }
@@ -107,8 +113,11 @@ async function readText(path: string): Promise<string | null> {
     const st = await ipc.statFile(path)
     if (st.size === 0 || st.size > MAX_FILE) return null
     const bytes = await ipc.readFile(path)
-    const probe = bytes.subarray(0, Math.min(1024, bytes.length))
-    for (const b of probe) if (b === 0) return null // 二进制跳过
+    const hasUtf16Bom = (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)
+    if (!hasUtf16Bom) {
+      const probe = bytes.subarray(0, Math.min(1024, bytes.length))
+      for (const b of probe) if (b === 0) return null // 二进制跳过
+    }
     return detectEncoding(bytes).text
   } catch {
     return null
@@ -131,7 +140,11 @@ function searchLine(lineText: string, re: RegExp): { col: number; len: number }[
   let m: RegExpExecArray | null
   let guard = 0
   while ((m = re.exec(lineText)) && guard < 100) {
-    if (m[0].length === 0) break
+    if (m[0].length === 0) {
+      if (re.lastIndex >= lineText.length) break
+      re.lastIndex++
+      continue
+    }
     out.push({ col: m.index, len: m[0].length })
     guard++
   }

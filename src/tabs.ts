@@ -5,6 +5,7 @@ import { ipc } from './ipc'
 import { decodeAs, detectEncoding, detectEol, looksBinary, normalizeEol } from './encoding'
 import { langFor } from './langs'
 import { baseExtensions, applyTabCompartments, hooks } from './editor'
+import { clearCursorHistEffect } from './cursor-history'
 import { activeTab, store, type EncName, type Tab } from './state'
 import { addRecent, getRecents, removeRecent } from './recents'
 import { refreshStatus } from './statusbar'
@@ -14,6 +15,10 @@ import { showPopup } from './popup'
 import { refreshPreview } from './preview'
 import { saveSession } from './session'
 import { sidebarFollow } from './sidebar'
+
+export function syncRecentsMenu() {
+  void ipc.setRecentFiles(getRecents()).catch(() => {})
+}
 
 let nextId = 1
 
@@ -27,6 +32,13 @@ export function dirname(p: string): string {
   const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
   return i > 0 ? p.slice(0, i) : p
 }
+
+function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false
+  return a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase()
+}
+
+const HEX_DISPLAY = 256 * 1024
 
 // ── 标签渲染 ────────────────────────────────────────────
 export function renderTabs() {
@@ -129,7 +141,7 @@ export function newFile(name?: string, content = ''): Tab {
 const BIG_FILE = 20 * 1024 * 1024
 
 export async function openPath(path: string, opts: { silent?: boolean } = {}): Promise<Tab | null> {
-  const existing = store.tabs.find((t) => t.path === path)
+  const existing = store.tabs.find((t) => samePath(t.path, path))
   if (existing) {
     activate(existing.id)
     return existing
@@ -140,6 +152,7 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
   } catch (e) {
     toast(`无法打开:${e}`)
     removeRecent(path)
+    syncRecentsMenu()
     return null
   }
   if (bytes.length > BIG_FILE && !opts.silent) {
@@ -154,7 +167,6 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
       const ok = await confirmModal(`「${basename(path)}」是二进制文件,以十六进制模式打开吗?`)
       if (!ok) return null
     }
-    const HEX_CAP = 16 * 1024 * 1024
     const st = makeState('')
     const t: Tab = {
       id: nextId++,
@@ -169,8 +181,8 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
       fileSize: bytes.length,
       langLabel: '二进制',
       hex: true,
-      hexData: bytes.length > HEX_CAP ? bytes.subarray(0, HEX_CAP) : bytes,
-      hexTruncated: bytes.length > HEX_CAP,
+      hexData: bytes.length > HEX_DISPLAY ? bytes.subarray(0, HEX_DISPLAY) : bytes,
+      hexTruncated: bytes.length > HEX_DISPLAY,
       dirty: false,
     }
     void ipc.statFile(path).then((r) => {
@@ -178,6 +190,7 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
     }).catch(() => {})
     addTab(t)
     addRecent(path)
+    syncRecentsMenu()
     return t
   }
   const { enc, text } = detectEncoding(bytes)
@@ -202,6 +215,7 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
   }).catch(() => {})
   addTab(t)
   addRecent(path)
+  syncRecentsMenu()
   void attachLang(t)
   return t
 }
@@ -217,7 +231,9 @@ export async function openFileDialog() {
 
 /** 异步加载语法包(不阻塞打开);挂载统一发生在激活时 */
 async function attachLang(t: Tab) {
+  if (t.hex) return
   const res = await langFor(t.name, t.fileSize || getDoc(t).length)
+  if (t.hex) return
   t.langLabel = res?.label ?? '纯文本'
   t.langSupport = res?.support ?? null
   if (t.id === store.activeId) applyTabCompartments(store.view!, t)
@@ -228,17 +244,22 @@ async function attachLang(t: Tab) {
 export function activate(id: number) {
   const prev = activeTab()
   const view = store.view!
-  if (prev && prev.id !== id) {
+  const same = prev?.id === id
+  if (prev && !same) {
     prev.state = view.state
     prev.scrollTop = view.scrollDOM.scrollTop
   }
   store.activeId = id
   const t = store.tabs.find((x) => x.id === id)
   if (!t) return
-  view.setState(t.state)
-  // 语言/换行/空白符随激活标签统一挂载(后台标签不修改 state)
-  applyTabCompartments(view, t)
-  view.scrollDOM.scrollTop = t.scrollTop
+  if (same) {
+    t.state = view.state
+  } else {
+    view.setState(t.state)
+    // 语言/换行/空白符随激活标签统一挂载(后台标签不修改 state)
+    applyTabCompartments(view, t)
+    view.scrollDOM.scrollTop = t.scrollTop
+  }
   // 二进制标签:切换到十六进制视图
   document.getElementById('editor-host')!.classList.toggle('hidden', !!t.hex)
   document.getElementById('hexview')!.classList.toggle('hidden', !t.hex)
@@ -248,7 +269,7 @@ export function activate(id: number) {
   updateTitle()
   sidebarFollow(t)
   refreshPreview()
-  view.focus()
+  if (!t.hex) view.focus()
   saveSession()
 }
 
@@ -256,7 +277,7 @@ export function activate(id: number) {
 function renderHex(t: Tab) {
   const pre = document.getElementById('hexview-pre')!
   const bytes = t.hexData!
-  const DISPLAY = 256 * 1024
+  const DISPLAY = HEX_DISPLAY
   const limit = Math.min(bytes.length, DISPLAY)
   const lines: string[] = []
   for (let off = 0; off < limit; off += 16) {
@@ -269,8 +290,31 @@ function renderHex(t: Tab) {
     }
     lines.push(off.toString(16).padStart(8, '0') + '  ' + hex.padEnd(48) + ' |' + ascii + '|')
   }
-  if (t.hexTruncated) lines.push(`… 仅显示前 ${(DISPLAY / 1024) | 0} KB,共 ${bytes.length} 字节`)
+  if (t.fileSize > DISPLAY) lines.push(`… 仅显示前 ${(DISPLAY / 1024) | 0} KB,共 ${t.fileSize} 字节`)
   pre.textContent = lines.join('\n')
+}
+
+/** 会话恢复:把未保存草稿回填到已打开的文件标签(保留磁盘快照 clean 以维持脏标记) */
+export function restoreDraft(t: Tab, draftText: string) {
+  if (t.hex) return
+  const docText = draftText.replace(/\r\n?/g, '\n')
+  if (t.id === store.activeId) {
+    const view = store.view!
+    if (view.state.doc.toString() === docText) return
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: docText },
+      effects: clearCursorHistEffect.of(null),
+    })
+    t.state = view.state
+    t.dirty = isDirty(t)
+  } else {
+    if (t.state.doc.toString() === docText) return
+    t.state = t.state.update({
+      changes: { from: 0, to: t.state.doc.length, insert: docText },
+      effects: clearCursorHistEffect.of(null),
+    }).state
+    t.dirty = isDirty(t)
+  }
 }
 
 /** 保存前拦截:十六进制模式只读 */
@@ -290,7 +334,9 @@ export async function saveTab(t: Tab, as = false): Promise<boolean> {
     if (!p) return false
     path = p
   }
-  const text = normalizeEol(getDoc(t).toString(), t.eol)
+  const oldName = t.name
+  const savedDoc = getDoc(t)
+  const text = normalizeEol(savedDoc.toString(), t.eol)
   let hadErr = false
   try {
     const [, had] = await ipc.writeText(path, text, t.encoding)
@@ -301,7 +347,9 @@ export async function saveTab(t: Tab, as = false): Promise<boolean> {
   }
   t.path = path
   t.name = basename(path)
-  t.clean = getDoc(t)
+  t.clean = savedDoc
+  t.dirty = isDirty(t)
+  if (!t.dirty) clearTimeout(dirtyTimer)
   try {
     const st = await ipc.statFile(path)
     t.mtimeMs = st.mtime_ms
@@ -311,8 +359,13 @@ export async function saveTab(t: Tab, as = false): Promise<boolean> {
   refreshStatus()
   updateTitle()
   addRecent(path)
+  syncRecentsMenu()
   saveSession()
   sidebarFollow(t)
+  if (t.name !== oldName) {
+    void attachLang(t)
+    refreshPreview()
+  }
   if (hadErr) toast('部分字符无法用当前编码表示,已替换为近似字符')
   return true
 }
@@ -324,43 +377,57 @@ export async function saveActive(as = false) {
 
 export async function saveAll() {
   for (const t of [...store.tabs]) {
-    if (isDirty(t)) await saveTab(t)
+    if (!t.hex && isDirty(t)) await saveTab(t)
   }
 }
 
 // ── 关闭 ────────────────────────────────────────────────
+const closingIds = new Set<number>()
+
 export async function closeTab(id: number, skipConfirm = false): Promise<boolean> {
+  if (closingIds.has(id)) return false
   const t = store.tabs.find((x) => x.id === id)
   if (!t) return true
-  if (isDirty(t) && !skipConfirm) {
-    const act = await confirm3(`${t.name} 有未保存的更改。`)
-    if (act === 'cancel') return false
-    if (act === 'save') {
-      const ok = await saveTab(t)
-      if (!ok) return false
+  closingIds.add(id)
+  try {
+    if (!t.hex && isDirty(t) && !skipConfirm) {
+      const act = await confirm3(`${t.name} 有未保存的更改。`)
+      if (act === 'cancel') return false
+      if (act === 'save') {
+        const ok = await saveTab(t)
+        if (!ok) return false
+      }
     }
-  }
-  const idx = store.tabs.indexOf(t)
-  store.tabs.splice(idx, 1)
-  if (store.tabs.length === 0) {
-    store.activeId = -1
-    store.view!.setState(makeState(''))
-    renderTabs()
-    refreshStatus()
-    updateTitle()
-    refreshPreview()
+    const idx = store.tabs.indexOf(t)
+    if (idx < 0) return true
+    store.tabs.splice(idx, 1)
+    if (store.tabs.length === 0) {
+      store.activeId = -1
+      store.view!.setState(makeState(''))
+      applyTabCompartments(store.view!, {})
+      el('editor-host').classList.remove('hidden')
+      el('hexview').classList.add('hidden')
+      el('hexview-pre').textContent = ''
+      sidebarFollow({ path: null } as Tab)
+      renderTabs()
+      refreshStatus()
+      updateTitle()
+      refreshPreview()
+      saveSession()
+      return true
+    }
+    if (store.activeId === id) {
+      const next = store.tabs[Math.min(idx, store.tabs.length - 1)]
+      store.activeId = -1
+      activate(next.id)
+    } else {
+      renderTabs()
+    }
     saveSession()
     return true
+  } finally {
+    closingIds.delete(id)
   }
-  if (store.activeId === id) {
-    const next = store.tabs[Math.min(idx, store.tabs.length - 1)]
-    store.activeId = -1
-    activate(next.id)
-  } else {
-    renderTabs()
-  }
-  saveSession()
-  return true
 }
 
 async function closeOthers(keepId: number) {
@@ -379,7 +446,7 @@ export function cycleTab(dir: 1 | -1) {
 
 /** 退出前检查全部脏标签 */
 export async function confirmQuit(): Promise<boolean> {
-  const dirty = store.tabs.filter((t) => isDirty(t))
+  const dirty = store.tabs.filter((t) => !t.hex && isDirty(t))
   if (dirty.length === 0) return true
   if (dirty.length === 1) {
     const act = await confirm3(`${dirty[0].name} 有未保存的更改。`)
@@ -394,26 +461,41 @@ export async function reloadTab(t: Tab, silent = false): Promise<void> {
   if (!t.path) return
   try {
     const bytes = await ipc.readFile(t.path)
-    const { enc, text } = detectEncoding(bytes)
     const st = await ipc.statFile(t.path)
+    if (t.hex) {
+      t.hexData = bytes.length > HEX_DISPLAY ? bytes.subarray(0, HEX_DISPLAY) : bytes
+      t.hexTruncated = bytes.length > HEX_DISPLAY
+      t.mtimeMs = st.mtime_ms
+      t.fileSize = st.size
+      if (t.id === store.activeId) renderHex(t)
+      refreshStatus()
+      if (!silent) toast('已从磁盘重新加载')
+      return
+    }
+    const { enc, text } = detectEncoding(bytes)
     const docText = text.replace(/\r\n?/g, '\n')
+    const histEff = clearCursorHistEffect.of(null)
     if (t.id === store.activeId) {
       const view = store.view!
       const pos = Math.min(view.state.selection.main.head, docText.length)
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: docText } })
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: docText }, effects: histEff })
       view.dispatch({ selection: { anchor: pos } })
       t.clean = view.state.doc
     } else {
-      t.state = t.state.update({ changes: { from: 0, to: t.state.doc.length, insert: docText } }).state
+      t.state = t.state.update({ changes: { from: 0, to: t.state.doc.length, insert: docText }, effects: histEff }).state
       t.clean = t.state.doc
     }
     t.encoding = enc
+    t.eol = detectEol(text)
     t.mtimeMs = st.mtime_ms
     t.fileSize = st.size
+    t.dirty = false
     if (!silent) toast('已从磁盘重新加载')
+    renderTabs()
     refreshStatus()
     updateTitle()
     refreshPreview()
+    void attachLang(t)
   } catch (e) {
     if (!silent) toast(`重新加载失败:${e}`)
   }
@@ -421,7 +503,7 @@ export async function reloadTab(t: Tab, silent = false): Promise<void> {
 
 /** 以指定编码重新读取磁盘文件 */
 export async function reloadWithEncoding(t: Tab, enc: EncName) {
-  if (!t.path) return
+  if (!t.path || t.hex) return
   if (isDirty(t)) {
     const ok = await confirmModal('当前有未保存的更改,重新打开将丢失。继续吗?')
     if (!ok) return
@@ -431,35 +513,63 @@ export async function reloadWithEncoding(t: Tab, enc: EncName) {
     const text = decodeAs(bytes, enc)
     const st = await ipc.statFile(t.path)
     const docText = text.replace(/\r\n?/g, '\n')
+    const histEff = clearCursorHistEffect.of(null)
     t.encoding = enc
     t.eol = detectEol(text)
     if (t.id === store.activeId) {
       const view = store.view!
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: docText } })
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: docText }, effects: histEff })
       t.clean = view.state.doc
     } else {
-      t.state = t.state.update({ changes: { from: 0, to: t.state.doc.length, insert: docText } }).state
+      t.state = t.state.update({ changes: { from: 0, to: t.state.doc.length, insert: docText }, effects: histEff }).state
       t.clean = t.state.doc
     }
     t.mtimeMs = st.mtime_ms
-    t.fileSize = bytes.length
+    t.fileSize = st.size
+    t.dirty = false
+    renderTabs()
     refreshStatus()
     updateTitle()
+    refreshPreview()
     toast(`已以 ${enc} 重新打开`)
   } catch (e) {
     toast(`重新打开失败:${e}`)
   }
 }
 
-/** 侧栏重命名后同步已打开的标签 */
+/** 侧栏重命名后同步已打开的标签(支持文件夹重命名同步其下子标签) */
 export function syncRename(oldPath: string, newPath: string) {
-  const t = store.tabs.find((x) => x.path === oldPath)
-  if (!t) return
-  t.path = newPath
-  t.name = basename(newPath)
+  const oldNorm = oldPath.replace(/\//g, '\\').toLowerCase()
+  let touchedActive = false
+  let touchedAny = false
+  for (const t of store.tabs) {
+    if (!t.path) continue
+    if (samePath(t.path, oldPath)) {
+      t.path = newPath
+      t.name = basename(newPath)
+      touchedAny = true
+      if (t.id === store.activeId) touchedActive = true
+      if (!t.hex) void attachLang(t)
+    } else {
+      const tp = t.path.replace(/\//g, '\\').toLowerCase()
+      if (tp.startsWith(oldNorm + '\\')) {
+        const sep = oldPath.includes('\\') ? '\\' : '/'
+        const prefix = oldPath.endsWith('\\') || oldPath.endsWith('/') ? oldPath : oldPath + sep
+        t.path = newPath + sep + t.path.slice(prefix.length)
+        touchedAny = true
+        if (t.id === store.activeId) touchedActive = true
+      }
+    }
+  }
+  if (!touchedAny) return
   renderTabs()
-  updateTitle()
-  void attachLang(t)
+  if (touchedActive) {
+    const cur = activeTab()
+    if (cur) sidebarFollow(cur)
+    updateTitle()
+    refreshPreview()
+  }
+  saveSession()
 }
 
 // ── 脏标记(防抖精确比对 + 会话草稿) ─────────────────────
@@ -483,7 +593,7 @@ function scheduleDirtyCheck() {
 export function initTabs() {
   hooks.onDocChanged = () => {
     const t = activeTab()
-    if (!t) return
+    if (!t || t.hex) return
     if (!t.dirty) {
       t.dirty = true
       renderTabs()
@@ -493,20 +603,5 @@ export function initTabs() {
     refreshPreview()
     scheduleDirtyCheck()
   }
-  el('btn-recents').addEventListener('click', () => showRecentsMenu(el('btn-recents')))
-}
-
-/** 最近文件下拉 */
-export function showRecentsMenu(anchor: HTMLElement) {
-  const list = getRecents()
-  if (list.length === 0) {
-    toast('暂无最近打开的文件')
-    return
-  }
-  const r = anchor.getBoundingClientRect()
-  showPopup(r.left, r.bottom + 4, [
-    ...list.map((p) => ({ label: p, action: () => void openPath(p) })),
-    { sep: true },
-    { label: '清空最近列表', action: () => localStorage.removeItem('litedit.recents') },
-  ])
+  syncRecentsMenu()
 }

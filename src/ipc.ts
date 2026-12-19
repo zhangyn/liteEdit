@@ -37,4 +37,5 @@ export const ipc = {
     menu_hidden: boolean
   }) => invoke<void>('set_menu_checks', v),
   setMenuVisible: (visible: boolean) => invoke<void>('set_menu_visible', { visible }),
+  setRecentFiles: (files: string[]) => invoke<void>('set_recent_files', { files }),
 }

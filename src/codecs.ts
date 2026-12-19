@@ -1,9 +1,11 @@
-import { store } from './state'
+import { activeTab, store } from './state'
 import { toast } from './toast'
 
 /** 对选中文本做变换并替换(空选区提示) */
 function replaceSelection(transform: (s: string) => string): boolean {
-  const view = store.view!
+  const view = store.view
+  const tab = activeTab()
+  if (!view || !tab || tab.hex) return true
   const sel = view.state.selection.main
   const from = Math.min(sel.from, sel.to)
   const to = Math.max(sel.from, sel.to)

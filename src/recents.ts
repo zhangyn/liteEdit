@@ -10,16 +10,24 @@ export function getRecents(): string[] {
   }
 }
 
-export function addRecent(path: string) {
-  const list = getRecents().filter((p) => p !== path)
-  list.unshift(path)
+export function saveRecents(list: string[]) {
   try {
     localStorage.setItem(KEY, JSON.stringify(list.slice(0, MAX)))
   } catch { /* ignore */ }
 }
 
+export function addRecent(path: string) {
+  const list = getRecents().filter((p) => p !== path)
+  list.unshift(path)
+  saveRecents(list)
+}
+
 export function removeRecent(path: string) {
+  saveRecents(getRecents().filter((p) => p !== path))
+}
+
+export function clearRecents() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(getRecents().filter((p) => p !== path)))
+    localStorage.removeItem(KEY)
   } catch { /* ignore */ }
 }

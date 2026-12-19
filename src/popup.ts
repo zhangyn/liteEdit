@@ -8,21 +8,32 @@ export interface PopupItem {
 
 const layer = () => document.getElementById('popup-layer')!
 
-function close() {
-  const l = layer()
-  l.classList.remove('visible')
-  l.innerHTML = ''
-  document.removeEventListener('mousedown', onDocDown, true)
-}
-
 function onDocDown(e: MouseEvent) {
   const target = e.target as HTMLElement
   if (!target.closest('.popup-menu')) close()
 }
 
+function onDocKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    close()
+  }
+}
+
+function close() {
+  const l = layer()
+  l.classList.remove('visible')
+  l.innerHTML = ''
+  document.removeEventListener('mousedown', onDocDown, true)
+  document.removeEventListener('keydown', onDocKey, true)
+}
+
 /** 通用右键/下拉菜单(单层) */
 export function showPopup(x: number, y: number, items: PopupItem[]) {
   const l = layer()
+  document.removeEventListener('mousedown', onDocDown, true)
+  document.removeEventListener('keydown', onDocKey, true)
   l.innerHTML = ''
   const menu = document.createElement('div')
   menu.className = 'popup-menu'
@@ -38,6 +49,7 @@ export function showPopup(x: number, y: number, items: PopupItem[]) {
     el.textContent = it.label!
     el.addEventListener('mousedown', (e) => e.stopPropagation())
     el.addEventListener('click', () => {
+      if (it.disabled) return
       close()
       it.action?.()
     })
@@ -50,6 +62,7 @@ export function showPopup(x: number, y: number, items: PopupItem[]) {
   menu.style.left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + 'px'
   menu.style.top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + 'px'
   document.addEventListener('mousedown', onDocDown, true)
+  document.addEventListener('keydown', onDocKey, true)
 }
 
 export const closePopup = close

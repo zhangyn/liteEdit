@@ -190,10 +190,19 @@ const LABELS: Record<ToolKind, string> = {
   sort_unique: '删除重复行',
 }
 
+/** 静默工具:列表合并/还原高频操作,不弹 toast 避免打断编辑节奏 */
+const QUIET_TOOLS = new Set<ToolKind>(['list_single', 'list_double', 'list_none', 'list_restore'])
+
 /** 应用工具:有选区只处理选区,否则整篇;结果作为一次可撤销的编辑替换 */
 export async function applyTool(kind: ToolKind) {
   const view = store.view
-  if (!view || !activeTab()) return
+  const tab = activeTab()
+  if (!view || !tab) return
+  if (tab.hex) {
+    toast('十六进制查看为只读')
+    return
+  }
+  const quiet = QUIET_TOOLS.has(kind)
   const sel = view.state.selection.main
   // 防御性归一化(理论上 CM 保证 from<=to)
   const from = Math.min(sel.from, sel.to)
@@ -203,7 +212,7 @@ export async function applyTool(kind: ToolKind) {
   const end = useSel ? to : view.state.doc.length
   const text = view.state.doc.sliceString(start, end)
   if (!text.trim()) {
-    toast(`${LABELS[kind]}:内容为空`)
+    if (!quiet) toast(`${LABELS[kind]}:内容为空`)
     return
   }
   let out: string
@@ -213,10 +222,15 @@ export async function applyTool(kind: ToolKind) {
     toast(`${LABELS[kind]}失败:${e instanceof Error ? e.message : e}`)
     return
   }
+  // 异步加载格式化器期间可能切换了标签或改动了文档,避免错写
+  if (activeTab()?.id !== tab.id || end > view.state.doc.length || view.state.doc.sliceString(start, end) !== text) {
+    return
+  }
   if (out === text) {
-    toast(`${LABELS[kind]}:内容未变化`)
+    if (!quiet) toast(`${LABELS[kind]}:内容未变化`)
     return
   }
   view.dispatch({ changes: { from: start, to: end, insert: out } })
-  toast(`${LABELS[kind]}完成${useSel ? '(选区)' : ''}`)
+  view.focus()
+  if (!quiet) toast(`${LABELS[kind]}完成${useSel ? '(选区)' : ''}`)
 }

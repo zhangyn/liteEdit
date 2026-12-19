@@ -1,5 +1,5 @@
 import { store, type EncName, type Eol, type Tab } from './state'
-import { activate, getDoc, isDirty, newFile, openPath } from './tabs'
+import { activate, getDoc, isDirty, newFile, openPath, restoreDraft } from './tabs'
 
 const KEY = 'litedit.session'
 const DRAFT_MAX = 400_000
@@ -45,8 +45,9 @@ export async function restoreSession(): Promise<boolean> {
     if (s.p) {
       t = await openPath(s.p, { silent: true })
       if (t) {
-        t.encoding = s.enc
-        t.eol = s.eol
+        if (s.enc) t.encoding = s.enc
+        if (s.eol) t.eol = s.eol
+        if (s.d !== undefined && !t.hex) restoreDraft(t, s.d)
       }
     } else if (s.n) {
       t = newFile(s.n, s.d ?? '')

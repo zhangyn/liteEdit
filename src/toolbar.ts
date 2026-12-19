@@ -44,6 +44,7 @@ const LAYOUT: (Btn | 'sep')[] = [
   { text: '查重', title: '高亮重复行(点击切换)', action: 'toggle_dup' },
   'sep',
   { text: '换行', title: '自动换行(点击切换) Ctrl+Alt+W', action: 'toggle_wrap' },
+  { text: '菜单', title: '显示/隐藏菜单栏 (Ctrl+M)', action: 'toggle_menubar' },
 ]
 
 export function initToolbar(dispatch: (id: string) => void) {
@@ -70,11 +71,14 @@ export function initToolbar(dispatch: (id: string) => void) {
   }
 }
 
-/** 开关型按钮的按下态(自动换行/高亮重复行) */
+/** 开关型按钮的按下态(自动换行/高亮重复行/菜单栏) */
 export function refreshToolbarStates() {
   document.querySelectorAll('#toolbar .tbtn[data-action]').forEach((b) => {
     const a = b.getAttribute('data-action')
-    const on = (a === 'toggle_wrap' && settings.wrap) || (a === 'toggle_dup' && settings.dupHighlight)
+    const on =
+      (a === 'toggle_wrap' && settings.wrap) ||
+      (a === 'toggle_dup' && settings.dupHighlight) ||
+      (a === 'toggle_menubar' && !settings.menuHidden)
     b.classList.toggle('active', on)
   })
 }

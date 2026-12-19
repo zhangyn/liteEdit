@@ -23,7 +23,7 @@ import { history, historyKeymap, defaultKeymap, indentWithTab, moveLineUp, moveL
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { highlightSelectionMatches, search, searchKeymap, selectNextOccurrence } from '@codemirror/search'
 import { tags as t } from '@lezer/highlight'
-import { cursorHistoryKeymap } from './cursor-history'
+import { cursorHistField, cursorHistoryKeymap } from './cursor-history'
 import { settings } from './state'
 
 // ── 书签(F2 系) ────────────────────────────────────────
@@ -93,7 +93,10 @@ const dupEnabledField = StateField.define<boolean>({
 })
 const dupPlugin = ViewPlugin.fromClass(
   class {
-    decorations: DecorationSet = Decoration.none
+    decorations: DecorationSet
+    constructor(view: EditorView) {
+      this.decorations = this.compute(view)
+    }
     update(update: ViewUpdate) {
       const toggled = update.transactions.some((tr) => tr.effects.some((e) => e.is(toggleDupEffect)))
       if (update.docChanged || toggled) this.decorations = this.compute(update.view)
@@ -191,7 +194,9 @@ function toggleComment(view: EditorView): boolean {
         // 取消注释
         const openEnd = line.from + indent + tokens.open.length
         let to = openEnd
-        if (close && trimmed.slice(-close.length) === close) to = line.to - close.length
+        if (close && trimmed.length >= tokens.open.length + close.length && trimmed.endsWith(close)) {
+          to = line.to - close.length
+        }
         changes.push({ from: line.from + indent, to, insert: '' })
       } else if (text.length) {
         changes.push({ from: line.from + indent, insert: tokens.open })
@@ -319,6 +324,7 @@ export function baseExtensions(): Extension[] {
     search({ top: true }),
     bookmarkGutter(),
     bookmarksField,
+    cursorHistField,
     dupEnabledField,
     dupPlugin,
     keymap.of([
@@ -374,14 +380,12 @@ export function createView(parent: HTMLElement, doc = ''): EditorView {
 
 /** 激活标签时统一重配(语言 / 换行 / 空白符 / 重复行高亮跟随全局设置)。
  *  后台标签一律不改 state,避免 state.update 与视图状态脱节 */
-export function applyTabCompartments(view: EditorView, t: { langSupport?: LanguageSupport | null }) {
+export function applyTabCompartments(view: EditorView, t: { langSupport?: LanguageSupport | null; hex?: boolean }) {
   const effects = [
-    langComp.reconfigure(t.langSupport ?? []),
+    langComp.reconfigure(t.hex ? [] : (t.langSupport ?? [])),
     wrapComp.reconfigure(settings.wrap ? EditorView.lineWrapping : []),
     whitespaceComp.reconfigure(settings.whitespace ? highlightWhitespace() : []),
+    toggleDupEffect.of(t.hex ? false : settings.dupHighlight),
   ]
-  if (view.state.field(dupEnabledField, false) !== settings.dupHighlight) {
-    effects.push(toggleDupEffect.of(settings.dupHighlight))
-  }
   view.dispatch({ effects })
 }

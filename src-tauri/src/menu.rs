@@ -1,7 +1,9 @@
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu, SubmenuBuilder};
 use tauri::Manager;
 
-/// 菜单句柄与可勾选菜单项,供前端同步勾选状态/显隐菜单栏
+const MAX_RECENTS: usize = 15;
+
+/// 菜单句柄与可勾选/动态菜单项,供前端同步勾选状态、显隐菜单栏与最近文件列表
 pub struct MenuState {
     pub menu: Menu<tauri::Wry>,
     pub wrap: CheckMenuItem<tauri::Wry>,
@@ -11,11 +13,37 @@ pub struct MenuState {
     pub toolbar: CheckMenuItem<tauri::Wry>,
     pub tab_bottom: CheckMenuItem<tauri::Wry>,
     pub menu_hidden: CheckMenuItem<tauri::Wry>,
+    pub recent_sub: Submenu<tauri::Wry>,
+    pub recent_items: Vec<MenuItem<tauri::Wry>>,
+    pub recent_sep: PredefinedMenuItem<tauri::Wry>,
+    pub recent_clear: MenuItem<tauri::Wry>,
+    pub recent_empty: MenuItem<tauri::Wry>,
 }
 
-/// 事件统一 emit "menu://action" 给前端分发;加速键只在原生菜单注册
+fn short_recent_label(path: &str) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= 60 {
+        return path.to_string();
+    }
+    let head: String = chars[..18].iter().collect();
+    let tail: String = chars[chars.len() - 38..].iter().collect();
+    format!("{}…{}", head, tail)
+}
+
+/// 事件统一 emit "menu://action" 给前端分发
 pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     // ── 文件 ──────────────────────────────────────────────
+    let mut recent_items = Vec::with_capacity(MAX_RECENTS);
+    let recent_sub = SubmenuBuilder::new(app, "最近打开的文件").build()?;
+    for i in 0..MAX_RECENTS {
+        let it = MenuItem::with_id(app, format!("recent:{}", i), "", false, None::<&str>)?;
+        recent_items.push(it);
+    }
+    let recent_sep = PredefinedMenuItem::separator(app)?;
+    let recent_clear = MenuItem::with_id(app, "clear_recents", "清空最近列表", true, None::<&str>)?;
+    let recent_empty = MenuItem::with_id(app, "recent_empty", "(暂无记录)", false, None::<&str>)?;
+    recent_sub.append(&recent_empty)?;
+
     let file = SubmenuBuilder::new(app, "文件")
         .item(&MenuItem::with_id(app, "new_file", "新建", true, Some("Ctrl+N"))?)
         .item(&MenuItem::with_id(app, "open_file", "打开…", true, Some("Ctrl+O"))?)
@@ -25,6 +53,8 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&MenuItem::with_id(app, "save_all", "全部保存", true, Some("Ctrl+Alt+S"))?)
         .separator()
         .item(&MenuItem::with_id(app, "close_tab", "关闭标签", true, Some("Ctrl+W"))?)
+        .separator()
+        .item(&recent_sub)
         .separator()
         .item(&MenuItem::with_id(app, "quit", "退出", true, Some("Alt+F4"))?)
         .build()?;
@@ -145,7 +175,40 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         toolbar: toolbar.clone(),
         tab_bottom: tab_bottom.clone(),
         menu_hidden: menu_hidden.clone(),
+        recent_sub,
+        recent_items,
+        recent_sep,
+        recent_clear,
+        recent_empty,
     });
 
     Ok(menu)
+}
+
+/// 刷新"文件 → 最近打开的文件"子菜单项
+pub fn update_recents(ms: &MenuState, files: &[String]) -> tauri::Result<()> {
+    let sub = &ms.recent_sub;
+    let _ = sub.remove(&ms.recent_empty);
+    let _ = sub.remove(&ms.recent_sep);
+    let _ = sub.remove(&ms.recent_clear);
+    for it in &ms.recent_items {
+        let _ = sub.remove(it);
+    }
+    if files.is_empty() {
+        sub.append(&ms.recent_empty)?;
+    } else {
+        for (i, it) in ms.recent_items.iter().enumerate() {
+            if let Some(p) = files.get(i) {
+                it.set_text(short_recent_label(p))?;
+                it.set_enabled(true)?;
+                sub.append(it)?;
+            } else {
+                it.set_text("")?;
+                it.set_enabled(false)?;
+            }
+        }
+        sub.append(&ms.recent_sep)?;
+        sub.append(&ms.recent_clear)?;
+    }
+    Ok(())
 }

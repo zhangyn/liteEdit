@@ -45,40 +45,36 @@ pub fn stat_file(path: String) -> Result<StatInfo, String> {
 /// 按 UTF-8 / UTF-8 BOM / GB18030 / Big5 / UTF-16LE / Latin-1 编码写入文本
 #[tauri::command]
 pub fn write_text(path: String, text: String, encoding: String) -> Result<(u64, bool), String> {
-    let bytes: Vec<u8> = match encoding.as_str() {
-        "utf-8" => text.into_bytes(),
+    let (bytes, had_err): (Vec<u8>, bool) = match encoding.as_str() {
+        "utf-8" => (text.into_bytes(), false),
         "utf-8-bom" => {
             let mut b = vec![0xEF, 0xBB, 0xBF];
             b.extend_from_slice(text.as_bytes());
-            b
+            (b, false)
         }
         "utf-16le" => {
             let (cow, _, had) = UTF_16LE.encode(&text);
-            let _ = had;
             let mut b = vec![0xFF, 0xFE]; // UTF-16LE BOM,便于系统记事本识别
             b.extend_from_slice(&cow);
-            b
+            (b, had)
         }
         "gb18030" => {
             let (cow, _, had) = GB18030.encode(&text);
-            let _ = had;
-            cow.into_owned()
+            (cow.into_owned(), had)
         }
         "big5" => {
             let (cow, _, had) = BIG5.encode(&text);
-            let _ = had;
-            cow.into_owned()
+            (cow.into_owned(), had)
         }
         "latin1" => {
             let (cow, _, had) = WINDOWS_1252.encode(&text);
-            let _ = had;
-            cow.into_owned()
+            (cow.into_owned(), had)
         }
         _ => return Err(format!("未知编码:{}", encoding)),
     };
     let n = bytes.len() as u64;
     fs::write(&path, &bytes).map_err(ioerr)?;
-    Ok((n, false))
+    Ok((n, had_err))
 }
 
 #[derive(Serialize)]

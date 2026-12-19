@@ -5,14 +5,14 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { message } from '@tauri-apps/plugin-dialog'
 import { undo, redo, deleteLine, moveLineUp, moveLineDown } from '@codemirror/commands'
 import { gotoLine, openSearchPanel, findNext, findPrevious, selectNextOccurrence } from '@codemirror/search'
-import { createView, applyTabCompartments, hooks, duplicateLine, openLineBelow, openLineAbove, toggleBookmark, gotoBookmark, toggleDupHighlight } from './editor'
+import { createView, applyTabCompartments, hooks, duplicateLine, openLineBelow, openLineAbove, toggleBookmark, gotoBookmark } from './editor'
 import { store, settings, saveSettings, activeTab } from './state'
 import { ipc } from './ipc'
 import {
-  closeTab, confirmQuit, cycleTab, newFile, openPath, openFileDialog,
-  reloadWithEncoding, saveActive, saveAll, dirname,
+  closeTab, confirmQuit, cycleTab, initTabs, newFile, openPath, openFileDialog,
+  reloadWithEncoding, saveActive, saveAll, dirname, syncRecentsMenu,
 } from './tabs'
-import { recordCursor } from './cursor-history'
+import { clearRecents, getRecents } from './recents'
 import { applyTool } from './tools'
 import { codecActions } from './codecs'
 import { initFindInFiles, openFindInFilesDialog, exportFindResults } from './findinfiles'
@@ -82,12 +82,12 @@ function applyFontSize(n: number) {
   saveSettings()
 }
 
-/** 菜单栏显隐:原生菜单 + 标签栏上的呼回按钮 + 查看菜单勾选状态 */
+/** 菜单栏显隐:原生菜单 + 工具栏按钮态 + 查看菜单勾选状态(隐藏后可点工具栏"菜单"或按 Ctrl+M 呼回) */
 function applyMenuHidden(hidden: boolean) {
   settings.menuHidden = hidden
   saveSettings()
   void ipc.setMenuVisible(!hidden)
-  document.getElementById('btn-menu-restore')!.classList.toggle('hidden', !hidden)
+  refreshToolbarStates()
   syncMenuChecks()
 }
 
@@ -154,9 +154,18 @@ function openFontDialog() {
   layer.appendChild(mask)
   layer.classList.add('visible')
   const close = () => {
+    document.removeEventListener('keydown', onEsc, true)
     layer.classList.remove('visible')
     layer.innerHTML = ''
   }
+  const onEsc = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+    }
+  }
+  document.addEventListener('keydown', onEsc, true)
   box.querySelector('#font-cancel')!.addEventListener('click', close)
   box.querySelector('#font-ok')!.addEventListener('click', () => {
     const family = (box.querySelector('#font-sel') as HTMLSelectElement).value
@@ -178,12 +187,22 @@ function applyFont(family: string, lineHeight: number) {
 async function dispatchAction(id: string) {
   const view = store.view
   if (!view) return
+  if (id.startsWith('recent:')) {
+    const idx = Number(id.slice(7))
+    const p = getRecents()[idx]
+    if (p) await openThenFollow(p)
+    else toast('最近记录不存在或已清空')
+    return
+  }
   switch (id) {
-    case 'new_file': {
-      const t = newFile()
-      if (t.path && settings.sidebar) await setRoot(dirname(t.path))
+    case 'clear_recents':
+      clearRecents()
+      syncRecentsMenu()
+      toast('已清空最近文件列表')
       break
-    }
+    case 'new_file':
+      newFile()
+      break
     case 'open_file':
       await openFileDialog()
       break
@@ -203,16 +222,16 @@ async function dispatchAction(id: string) {
       if (await confirmQuit()) getCurrentWindow().destroy()
       break
     case 'undo':
-      undo(view)
+      if (!activeTab()?.hex) undo(view)
       break
     case 'redo':
-      redo(view)
+      if (!activeTab()?.hex) redo(view)
       break
     case 'duplicate_line':
-      duplicateLine(view)
+      if (!activeTab()?.hex) duplicateLine(view)
       break
     case 'delete_line':
-      deleteLine(view)
+      if (!activeTab()?.hex) deleteLine(view)
       break
     case 'next_tab':
       cycleTab(1)
@@ -221,50 +240,50 @@ async function dispatchAction(id: string) {
       cycleTab(-1)
       break
     case 'move_line_up':
-      moveLineUp(view)
+      if (!activeTab()?.hex) moveLineUp(view)
       break
     case 'move_line_down':
-      moveLineDown(view)
+      if (!activeTab()?.hex) moveLineDown(view)
       break
     case 'open_line_below':
-      openLineBelow(view)
+      if (!activeTab()?.hex) openLineBelow(view)
       break
     case 'open_line_above':
-      openLineAbove(view)
+      if (!activeTab()?.hex) openLineAbove(view)
       break
     case 'to_upper':
-      changeCase(true)
+      if (!activeTab()?.hex) changeCase(true)
       break
     case 'to_lower':
-      changeCase(false)
+      if (!activeTab()?.hex) changeCase(false)
       break
     case 'insert_datetime':
-      insertDatetime()
+      if (!activeTab()?.hex) insertDatetime()
       break
     case 'toggle_bookmark':
-      toggleBookmark(view)
+      if (!activeTab()?.hex) toggleBookmark(view)
       break
     case 'next_bookmark':
-      gotoBookmark(view, 1)
+      if (!activeTab()?.hex) gotoBookmark(view, 1)
       break
     case 'prev_bookmark':
-      gotoBookmark(view, -1)
+      if (!activeTab()?.hex) gotoBookmark(view, -1)
       break
     case 'find':
     case 'replace':
-      openSearchPanel(view)
+      if (!activeTab()?.hex) openSearchPanel(view)
       break
     case 'find_in_files':
       openFindInFilesDialog()
       break
     case 'find_next':
-      findNext(view)
+      if (!activeTab()?.hex) findNext(view)
       break
     case 'find_prev':
-      findPrevious(view)
+      if (!activeTab()?.hex) findPrevious(view)
       break
     case 'goto':
-      gotoLine(view)
+      if (!activeTab()?.hex) gotoLine(view)
       break
     case 'toggle_wrap':
       settings.wrap = !settings.wrap
@@ -276,7 +295,7 @@ async function dispatchAction(id: string) {
     case 'toggle_dup':
       settings.dupHighlight = !settings.dupHighlight
       saveSettings()
-      toggleDupHighlight(view)
+      if (activeTab() && !activeTab()!.hex) applyTabCompartments(view, activeTab()!)
       refreshToolbarStates()
       break
     case 'toggle_whitespace':
@@ -314,7 +333,7 @@ async function dispatchAction(id: string) {
       applyMenuHidden(!settings.menuHidden)
       break
     case 'select_next_occurrence':
-      selectNextOccurrence(view)
+      if (!activeTab()?.hex) selectNextOccurrence(view)
       break
     case 'font_settings':
       openFontDialog()
@@ -386,6 +405,7 @@ function reloadAsPrompt() {
 async function boot() {
   initTheme()
   applyFontSize(settings.fontSize)
+  initTabs()
 
   store.view = createView(el('editor-host'))
 
@@ -400,16 +420,22 @@ async function boot() {
     { passive: false },
   )
 
-  // 选中变化:刷新状态栏 + 记录光标历史(Ctrl+Shift+←/→ 消费)
+  // 选中变化:刷新状态栏(光标历史已改由 CM StateField 按标签维护)
   hooks.onSelChanged = () => {
     refreshStatus()
-    if (store.view) recordCursor(store.view)
   }
+
+  const INPUT_SKIP_ACTIONS = new Set([
+    'undo', 'redo', 'duplicate_line', 'delete_line',
+    'move_line_up', 'move_line_down', 'open_line_below', 'open_line_above',
+    'to_upper', 'to_lower', 'insert_datetime', 'select_next_occurrence',
+  ])
 
   // 快捷键兜底:原生菜单加速键未拦截的按键在此处理
   // (已 preventDefault 的事件说明编辑器键位表处理过,跳过)
   document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented) return
+    if (document.querySelector('#modal-layer.visible')) return
     const parts: string[] = []
     if (e.ctrlKey) parts.push('Ctrl')
     if (e.altKey) parts.push('Alt')
@@ -417,6 +443,10 @@ async function boot() {
     parts.push(e.key.length === 1 ? e.key.toLowerCase() : e.key)
     const id = KEY_ACTIONS[parts.join('+')]
     if (!id) return
+    const target = e.target as HTMLElement | null
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') && !target.closest('.cm-editor')) {
+      if (INPUT_SKIP_ACTIONS.has(id)) return
+    }
     e.preventDefault()
     e.stopPropagation()
     void dispatchAction(id)
@@ -471,9 +501,7 @@ async function boot() {
 
   if (!restored && cli.length === 0) newFile('未命名 1.txt')
 
-  // 菜单栏隐藏偏好(隐藏后 Ctrl+M 或标签栏 ☰ 菜单按钮呼回)
-  el('btn-menu-restore').addEventListener('click', () => applyMenuHidden(false))
-  document.getElementById('btn-menu-restore')!.classList.toggle('hidden', !settings.menuHidden)
+  // 菜单栏隐藏偏好(隐藏后可按 Ctrl+M 呼回)
   if (settings.menuHidden) void ipc.setMenuVisible(false)
 
   // 字体与行距偏好

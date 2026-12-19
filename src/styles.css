@@ -66,7 +66,7 @@ html, body {
 
 body { display: flex; flex-direction: column; user-select: none; }
 
-/* ── 区域顺序:工具栏常驻顶部,页签可切顶部/底部 ───────── */
+/* ── 区域顺序:工具栏常驻顶部,页签可切顶部/底部(底部时位于状态栏之上) ── */
 #toolbar { order: 0; }
 #tabbar { order: 1; }
 #main { order: 2; }
@@ -74,8 +74,8 @@ body { display: flex; flex-direction: column; user-select: none; }
 #statusbar { order: 4; }
 body[data-tabs='bottom'] #main { order: 1; }
 body[data-tabs='bottom'] #findres { order: 2; }
-body[data-tabs='bottom'] #statusbar { order: 3; }
-body[data-tabs='bottom'] #tabbar { order: 4; }
+body[data-tabs='bottom'] #tabbar { order: 3; border-bottom: none; border-top: 1px solid var(--border); }
+body[data-tabs='bottom'] #statusbar { order: 4; }
 
 /* ── 在文件中查找结果面板 ─────────────────────────────── */
 #findres {
@@ -204,12 +204,6 @@ button {
 .tab:hover .tab-close, .tab.active .tab-close { visibility: visible; }
 .tab .tab-close:hover { background: var(--bg-active); color: var(--fg); }
 #tabbar-right { display: flex; align-items: center; padding: 0 6px; }
-.tabbar-btn {
-  padding: 3px 8px;
-  border-radius: 4px;
-  color: var(--fg-dim);
-}
-.tabbar-btn:hover { background: var(--bg-active); color: var(--fg); }
 
 /* ── 主区 ─────────────────────────────────────────────── */
 #main { display: flex; flex: 1; min-height: 0; position: relative; }
