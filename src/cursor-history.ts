@@ -1,11 +1,16 @@
 import { StateEffect, StateField } from '@codemirror/state'
 import type { EditorView, KeyBinding } from '@codemirror/view'
 
-/** 光标位置历史(按标签随 EditorState 隔离,文档编辑时通过 mapPos 自动修正偏移) */
+/** 光标位置历史:单标签内随 EditorState 隔离并映射编辑偏移;另维护跨标签跳转栈 */
 interface CursorHist {
   back: number[]
   fwd: number[]
   last: number
+}
+
+export interface TabJump {
+  tabId: number
+  pos: number
 }
 
 const MAX = 200
@@ -55,9 +60,81 @@ export const cursorHistField = StateField.define<CursorHist>({
   },
 })
 
+// ── 跨标签导航历史(支持 Alt+←/→ 及标签内历史耗尽时自动衔接) ──
+const tabBack: TabJump[] = []
+const tabFwd: TabJump[] = []
+let navigatingTab = false
+let tabHook: ((tabId: number, pos: number) => void) | null = null
+
+export function setTabJumpHook(fn: (tabId: number, pos: number) => void) {
+  tabHook = fn
+}
+
+export function isNavigatingTab(): boolean {
+  return navigatingTab
+}
+
+/** 切换标签或点击搜索结果跳转时记录来源位置 */
+export function recordTabJump(tabId: number, pos: number) {
+  if (navigatingTab) return
+  const top = tabBack[tabBack.length - 1]
+  if (top && top.tabId === tabId && top.pos === pos) return
+  tabBack.push({ tabId, pos })
+  if (tabBack.length > MAX) tabBack.shift()
+  tabFwd.length = 0
+}
+
+/** 清理已关闭标签的跨标签历史 */
+export function pruneTabHistory(aliveIds: Set<number>) {
+  for (let i = tabBack.length - 1; i >= 0; i--) {
+    if (!aliveIds.has(tabBack[i].tabId)) tabBack.splice(i, 1)
+  }
+  for (let i = tabFwd.length - 1; i >= 0; i--) {
+    if (!aliveIds.has(tabFwd[i].tabId)) tabFwd.splice(i, 1)
+  }
+}
+
+function doTabJump(view: EditorView, dir: 'back' | 'fwd', currentTabId: number): boolean {
+  if (!tabHook) return false
+  const src = dir === 'back' ? tabBack : tabFwd
+  const dst = dir === 'back' ? tabFwd : tabBack
+  const curPos = view.state.selection.main.head
+  while (src.length) {
+    const entry = src.pop()!
+    if (entry.tabId === currentTabId && entry.pos === curPos) continue
+    dst.push({ tabId: currentTabId, pos: curPos })
+    if (dst.length > MAX) dst.shift()
+    navigatingTab = true
+    try {
+      tabHook(entry.tabId, entry.pos)
+    } finally {
+      navigatingTab = false
+    }
+    return true
+  }
+  return false
+}
+
+export function navBack(view: EditorView): boolean {
+  const hist = view.state.field(cursorHistField, false)
+  if (hist && hist.back.length) return goBack(view)
+  const curId = tabHook?.(-1, -1) ?? -1
+  return doTabJump(view, 'back', curId)
+}
+
+export function navForward(view: EditorView): boolean {
+  const hist = view.state.field(cursorHistField, false)
+  if (hist && hist.fwd.length) return goForward(view)
+  const curId = tabHook?.(-1, -1) ?? -1
+  return doTabJump(view, 'fwd', curId)
+}
+
 export function goBack(view: EditorView): boolean {
   const hist = view.state.field(cursorHistField, false)
-  if (!hist || !hist.back.length) return false
+  if (!hist || !hist.back.length) {
+    const curId = tabHook?.(-1, -1) ?? -1
+    return doTabJump(view, 'back', curId)
+  }
   const cur = view.state.selection.main.head
   const nextBack = [...hist.back]
   let target = -1
@@ -83,7 +160,10 @@ export function goBack(view: EditorView): boolean {
 
 export function goForward(view: EditorView): boolean {
   const hist = view.state.field(cursorHistField, false)
-  if (!hist || !hist.fwd.length) return false
+  if (!hist || !hist.fwd.length) {
+    const curId = tabHook?.(-1, -1) ?? -1
+    return doTabJump(view, 'fwd', curId)
+  }
   const cur = view.state.selection.main.head
   const nextFwd = [...hist.fwd]
   let target = -1
@@ -110,4 +190,6 @@ export function goForward(view: EditorView): boolean {
 export const cursorHistoryKeymap: KeyBinding[] = [
   { key: 'Mod-Shift-ArrowLeft', run: goBack },
   { key: 'Mod-Shift-ArrowRight', run: goForward },
+  { key: 'Alt-ArrowLeft', run: navBack },
+  { key: 'Alt-ArrowRight', run: navForward },
 ]

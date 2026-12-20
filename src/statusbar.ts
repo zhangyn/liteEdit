@@ -1,5 +1,6 @@
 import { ENC_LABELS, EOL_LABELS } from './encoding'
-import { activeTab, store, type Eol, type EncName } from './state'
+import { activeTab, store, type Eol, type EncName, type Tab } from './state'
+import { toggleTabLock } from './tabs'
 import { showPopup } from './popup'
 
 export function formatBytes(n: number): string {
@@ -21,7 +22,32 @@ export function refreshStatus() {
     el('st-lang').textContent = '纯文本'
     el('st-eol').textContent = ''
     el('st-enc').textContent = ''
+    const lockEl = document.getElementById('st-lock')
+    if (lockEl) {
+      lockEl.textContent = ''
+      lockEl.className = 'st-click'
+    }
     return
+  }
+  const lockEl = document.getElementById('st-lock')
+  if (lockEl) {
+    if (tab.readOnly) {
+      lockEl.textContent = '只读'
+      lockEl.className = 'st-click locked'
+      lockEl.title = '尾部日志模式固定为只读'
+    } else if (tab.hex) {
+      lockEl.textContent = '只读'
+      lockEl.className = 'st-click locked'
+      lockEl.title = '十六进制模式固定为只读'
+    } else if (tab.locked) {
+      lockEl.textContent = '只读'
+      lockEl.className = 'st-click locked'
+      lockEl.title = '已锁定只读，点击解除锁定 (Ctrl+Alt+R)'
+    } else {
+      lockEl.textContent = '可编辑'
+      lockEl.className = 'st-click'
+      lockEl.title = '点击锁定当前标签为只读 (Ctrl+Alt+R)'
+    }
   }
   if (tab.hex) {
     el('st-pos').textContent = '十六进制(只读)'
@@ -33,9 +59,13 @@ export function refreshStatus() {
     return
   }
   const state = view.state
-  const head = state.selection.main.head
-  const line = state.doc.lineAt(head)
-  el('st-pos').textContent = `行 ${line.number}, 列 ${head - line.from + 1}`
+  if (tab.readOnly) {
+    el('st-pos').textContent = tab.tailLoaded ? '尾部日志(只读)' : '只读'
+  } else {
+    const head = state.selection.main.head
+    const line = state.doc.lineAt(head)
+    el('st-pos').textContent = `行 ${line.number}, 列 ${head - line.from + 1}`
+  }
   let selChars = 0
   let hasSel = false
   for (const r of state.selection.ranges) {
@@ -51,8 +81,14 @@ export function refreshStatus() {
   el('st-enc').textContent = ENC_LABELS[tab.encoding]
 }
 
-/** 编码 / EOL / 语言 点击弹层 */
+/** 编码 / EOL / 语言 / 只读锁 点击交互 */
 export function initStatusbar(onEncodingChanged: () => void) {
+  const lockEl = document.getElementById('st-lock')
+  lockEl?.addEventListener('click', () => {
+    const tab = activeTab()
+    if (tab) toggleTabLock(tab as Tab)
+  })
+
   el('st-eol').addEventListener('click', () => {
     const tab = activeTab()
     if (!tab || tab.hex) return

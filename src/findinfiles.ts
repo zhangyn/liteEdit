@@ -1,5 +1,6 @@
 import { ipc } from './ipc'
 import { activeTab, store } from './state'
+import { recordTabJump } from './cursor-history'
 import { dirname, openPath } from './tabs'
 import { detectEncoding } from './encoding'
 import { toast } from './toast'
@@ -241,6 +242,10 @@ async function jumpToResult(item: HTMLElement) {
   const line = Number(item.dataset.line)
   const col = Number(item.dataset.col)
   const len = Number(item.dataset.len)
+  const prev = activeTab()
+  if (prev && !prev.hex && store.view) {
+    recordTabJump(prev.id, store.view.state.selection.main.head)
+  }
   const t = await openPath(path)
   if (!t) return
   const view = store.view!

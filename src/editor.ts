@@ -21,10 +21,10 @@ import {
 import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting, HighlightStyle, foldGutter, foldKeymap, type LanguageSupport } from '@codemirror/language'
 import { history, historyKeymap, defaultKeymap, indentWithTab, moveLineUp, moveLineDown } from '@codemirror/commands'
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
-import { highlightSelectionMatches, search, searchKeymap, selectNextOccurrence } from '@codemirror/search'
+import { highlightSelectionMatches, search, searchKeymap, selectNextOccurrence, selectSelectionMatches } from '@codemirror/search'
 import { tags as t } from '@lezer/highlight'
 import { cursorHistField, cursorHistoryKeymap } from './cursor-history'
-import { settings } from './state'
+import { settings, type IndentStyle } from './state'
 
 // ── 书签(F2 系) ────────────────────────────────────────
 const setBookmarksEffect = StateEffect.define<number[]>()
@@ -130,6 +130,7 @@ export function toggleDupHighlight(view: EditorView): boolean {
 // ── 行编辑命令 ──────────────────────────────────────────
 /** 重复当前行(光标移到新行同位置) */
 export function duplicateLine(view: EditorView): boolean {
+  if (view.state.readOnly) return false
   const sel = view.state.selection.main
   const line = view.state.doc.lineAt(sel.head)
   const text = view.state.doc.sliceString(line.from, line.to)
@@ -143,6 +144,7 @@ export function duplicateLine(view: EditorView): boolean {
 
 /** 在下方/上方打开新行,继承当前行缩进 */
 export function openLineBelow(view: EditorView): boolean {
+  if (view.state.readOnly) return false
   const sel = view.state.selection.main
   const line = view.state.doc.lineAt(sel.head)
   const indent = /^\s*/.exec(line.text)![0]
@@ -154,6 +156,7 @@ export function openLineBelow(view: EditorView): boolean {
 }
 
 export function openLineAbove(view: EditorView): boolean {
+  if (view.state.readOnly) return false
   const sel = view.state.selection.main
   const line = view.state.doc.lineAt(sel.head)
   const indent = /^\s*/.exec(line.text)![0]
@@ -175,6 +178,7 @@ function expandToLine(view: EditorView): boolean {
 
 /** 切换行注释(读取语言包提供的 commentTokens,如 js=// html=<!-- -->) */
 function toggleComment(view: EditorView): boolean {
+  if (view.state.readOnly) return false
   const tokens = view.state.languageDataAt<{ open: string; close?: string }>('commentTokens', view.state.selection.main.head)[0]
   if (!tokens) return false
   const close = tokens.close ?? ''
@@ -213,10 +217,27 @@ const commentKeymap: import('@codemirror/view').KeyBinding[] = [
   { key: 'Mod-/', run: toggleComment },
 ]
 
-/** 语法/换行/空白符 用 Compartment 支持运行时重配 */
+/** 语法/换行/空白符/缩进/只读锁 用 Compartment 支持运行时重配 */
 export const langComp = new Compartment()
 export const wrapComp = new Compartment()
 export const whitespaceComp = new Compartment()
+export const indentComp = new Compartment()
+export const readonlyComp = new Compartment()
+
+function indentExtension(style: IndentStyle): Extension {
+  const unit = style === 'tab' ? '\t' : ' '.repeat(Number(style))
+  const tabSize = style === 'tab' ? 4 : Number(style)
+  return [indentUnit.of(unit), EditorState.tabSize.of(tabSize)]
+}
+
+function readonlyExtension(ro: boolean): Extension {
+  if (!ro) return []
+  return [
+    EditorState.readOnly.of(true),
+    EditorView.editable.of(false),
+    EditorView.editorAttributes.of({ class: 'cm-readonly' }),
+  ]
+}
 
 /** 编辑器事件钩子(main.ts 注入) */
 export const hooks: {
@@ -315,7 +336,7 @@ export function baseExtensions(): Extension[] {
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
     indentOnInput(),
-    indentUnit.of('\t'),
+    indentComp.of(indentExtension(settings.indentStyle)),
     bracketMatching(),
     rectangularSelection(),
     crosshairCursor(),
@@ -332,6 +353,7 @@ export function baseExtensions(): Extension[] {
       ...cursorHistoryKeymap,
       { key: 'Mod-d', run: duplicateLine },
       { key: 'Mod-Alt-d', run: selectNextOccurrence },
+      { key: 'Mod-Shift-l', run: selectSelectionMatches },
       { key: 'Mod-Alt-ArrowUp', run: moveLineUp },
       { key: 'Mod-Alt-ArrowDown', run: moveLineDown },
       { key: 'Mod-Enter', run: openLineBelow },
@@ -343,6 +365,7 @@ export function baseExtensions(): Extension[] {
       { key: 'Mod-x', run: expandToLine },
       // Ctrl+M 切换菜单栏:经自定义事件交给 main(main 持有 applyMenuHidden)
       { key: 'Mod-m', run: () => { window.dispatchEvent(new CustomEvent('litedit:toggle-menubar')); return true } },
+      { key: 'Mod-Alt-\\', run: () => { window.dispatchEvent(new CustomEvent('litedit:toggle-split')); return true } },
       ...closeBracketsKeymap,
       ...foldKeymap,
       ...defaultKeymap,
@@ -356,6 +379,7 @@ export function baseExtensions(): Extension[] {
     langComp.of([]),
     wrapComp.of(settings.wrap ? EditorView.lineWrapping : []),
     whitespaceComp.of(settings.whitespace ? highlightWhitespace() : []),
+    readonlyComp.of([]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) hooks.onDocChanged?.()
       if (u.selectionSet || u.docChanged) hooks.onSelChanged?.()
@@ -369,22 +393,28 @@ export function baseExtensions(): Extension[] {
   ]
 }
 
-/** 创建编辑器实例(单实例 + 多 EditorState 模式,内存最省) */
-export function createView(parent: HTMLElement, doc = ''): EditorView {
+/** 创建编辑器实例(单实例 + 多 EditorState 模式,内存最省;extraExtensions 用于分屏独立监听) */
+export function createView(parent: HTMLElement, doc = '', extraExtensions: Extension[] = []): EditorView {
   const view = new EditorView({
-    state: EditorState.create({ doc, extensions: baseExtensions() }),
+    state: EditorState.create({ doc, extensions: [...baseExtensions(), ...extraExtensions] }),
     parent,
   })
   return view
 }
 
-/** 激活标签时统一重配(语言 / 换行 / 空白符 / 重复行高亮跟随全局设置)。
+/** 激活标签时统一重配(语言 / 换行 / 空白符 / 缩进 / 只读锁 / 重复行高亮跟随设置)。
  *  后台标签一律不改 state,避免 state.update 与视图状态脱节 */
-export function applyTabCompartments(view: EditorView, t: { langSupport?: LanguageSupport | null; hex?: boolean }) {
+export function applyTabCompartments(
+  view: EditorView,
+  t: { langSupport?: LanguageSupport | null; hex?: boolean; readOnly?: boolean; locked?: boolean },
+) {
+  const ro = !!(t.hex || t.readOnly || t.locked)
   const effects = [
     langComp.reconfigure(t.hex ? [] : (t.langSupport ?? [])),
     wrapComp.reconfigure(settings.wrap ? EditorView.lineWrapping : []),
     whitespaceComp.reconfigure(settings.whitespace ? highlightWhitespace() : []),
+    indentComp.reconfigure(indentExtension(settings.indentStyle)),
+    readonlyComp.reconfigure(readonlyExtension(ro)),
     toggleDupEffect.of(t.hex ? false : settings.dupHighlight),
   ]
   view.dispatch({ effects })

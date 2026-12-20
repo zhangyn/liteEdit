@@ -4,34 +4,53 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { message } from '@tauri-apps/plugin-dialog'
 import { undo, redo, deleteLine, moveLineUp, moveLineDown } from '@codemirror/commands'
-import { gotoLine, openSearchPanel, findNext, findPrevious, selectNextOccurrence } from '@codemirror/search'
+import { gotoLine, openSearchPanel, findNext, findPrevious, selectNextOccurrence, selectSelectionMatches } from '@codemirror/search'
 import { createView, applyTabCompartments, hooks, duplicateLine, openLineBelow, openLineAbove, toggleBookmark, gotoBookmark } from './editor'
-import { store, settings, saveSettings, activeTab } from './state'
+import { store, settings, saveSettings, activeTab, isTabReadOnly, type IndentStyle } from './state'
 import { ipc } from './ipc'
 import {
-  closeTab, confirmQuit, cycleTab, initTabs, newFile, openPath, openFileDialog,
-  reloadWithEncoding, saveActive, saveAll, dirname, syncRecentsMenu,
+  activate, closeTab, confirmQuit, cycleTab, initTabs, newFile, openPath, openFileDialog,
+  reloadWithEncoding, saveActive, saveAll, saveTab, dirname, syncRecentsMenu, isDirty, toggleTabLock,
 } from './tabs'
 import { clearRecents, getRecents } from './recents'
+import { setTabJumpHook } from './cursor-history'
 import { applyTool } from './tools'
 import { codecActions } from './codecs'
 import { initFindInFiles, openFindInFilesDialog, exportFindResults } from './findinfiles'
 import { initToolbar, applyToolbarVisible, refreshToolbarStates } from './toolbar'
+import { initTheme, toggleTheme } from './theme'
+import { openDiffDialog, computeDiff } from './diff'
+import { openFilterDialog, filterLines } from './filter'
+import {
+  actionMyBatisRestore, jsonEscapeText, jsonUnescapeText, jsonSortKeysText,
+  convertCaseInEditor, tableToMarkdown, tableToJson, splitSelectionToCursors,
+} from './devtools'
+import { openQuickOpen, fuzzyScore } from './quickopen'
+import { openShortcutsHelp } from './shortcuts-help'
+import { refreshOutlineNow } from './outline'
+import { openRegexTester } from './regex-tester'
+import { exportHighlightedHtml, renderHighlightedHtml } from './export-html'
+import { buildPrintContent, cleanupPrintStage, executePrint, openPrintDialog } from './print'
+import { initExtTools, openExtToolsDialog, runUserCommand } from './exttools'
+import { closeSplit, initSplit, openSplit, syncSplitOnActivate, toggleSplit } from './split'
+import { exportConfig, importConfig } from './config-io'
 
 /** 全局快捷键兜底表(原生菜单加速键失效时也能用;同一动作 120ms 内去重防双触发) */
 const KEY_ACTIONS: Record<string, string> = {
-  'Ctrl+n': 'new_file', 'Ctrl+o': 'open_file', 'Ctrl+s': 'save',
-  'Ctrl+Shift+s': 'save_as', 'Ctrl+Alt+s': 'save_all', 'Ctrl+w': 'close_tab',
-  'Ctrl+F4': 'close_tab', 'Ctrl+Tab': 'next_tab', 'Ctrl+Shift+Tab': 'prev_tab',
+  'Ctrl+n': 'new_file', 'Ctrl+o': 'open_file', 'Ctrl+p': 'quick_open',
+  'Ctrl+s': 'save', 'Ctrl+Shift+s': 'save_as', 'Ctrl+Alt+s': 'save_all', 'Ctrl+Shift+p': 'print_doc',
+  'Ctrl+w': 'close_tab', 'Ctrl+F4': 'close_tab', 'Ctrl+Tab': 'next_tab', 'Ctrl+Shift+Tab': 'prev_tab',
   'Ctrl+z': 'undo', 'Ctrl+y': 'redo',
   'Ctrl+f': 'find', 'Ctrl+h': 'replace', 'F3': 'find_next', 'Shift+F3': 'find_prev',
-  'Ctrl+Shift+f': 'find_in_files',
+  'Ctrl+Shift+f': 'find_in_files', 'F1': 'shortcuts_help',
   'Ctrl+g': 'goto', 'Ctrl+d': 'duplicate_line', 'Ctrl+Shift+k': 'delete_line',
   'Ctrl+Alt+ArrowUp': 'move_line_up', 'Ctrl+Alt+ArrowDown': 'move_line_down',
-  'Ctrl+Alt+d': 'select_next_occurrence',
+  'Ctrl+Alt+d': 'select_next_occurrence', 'Ctrl+Shift+l': 'select_all_occurrences',
   'Ctrl+Enter': 'open_line_below', 'Ctrl+Shift+Enter': 'open_line_above',
   'Ctrl+Shift+u': 'to_upper', 'Ctrl+u': 'to_lower', 'Ctrl+;': 'insert_datetime',
-  'Ctrl+Alt+w': 'toggle_wrap', 'Ctrl+b': 'toggle_sidebar', 'Ctrl+Alt+v': 'toggle_preview',
+  'Ctrl+Alt+w': 'toggle_wrap', 'Ctrl+Alt+p': 'toggle_always_on_top', 'Ctrl+Alt+l': 'filter_lines',
+  'Ctrl+Alt+r': 'toggle_tab_lock',
+  'Ctrl+b': 'toggle_sidebar', 'Ctrl+Alt+v': 'toggle_preview',
   'Ctrl+Alt+t': 'toggle_theme', 'Ctrl+=': 'zoom_in', 'Ctrl+-': 'zoom_out', 'Ctrl+0': 'zoom_reset',
   'Ctrl+1': 'list_single', 'Ctrl+2': 'list_double', 'Ctrl+3': 'list_none', 'Ctrl+4': 'list_restore',
   'Ctrl+5': 'json_format', 'Ctrl+6': 'json_minify', 'Ctrl+7': 'sql_format', 'Ctrl+8': 'sql_minify',
@@ -42,7 +61,6 @@ import { initSidebar, applySidebarVisible, setRoot, renderTree } from './sidebar
 import { initPreview, refreshPreview, previewHintFor } from './preview'
 import { restoreSession } from './session'
 import { startWatch } from './watch'
-import { initTheme, toggleTheme } from './theme'
 import { toast } from './toast'
 import { showPopup } from './popup'
 import { ENC_LABELS } from './encoding'
@@ -73,7 +91,31 @@ function syncMenuChecks() {
     toolbar: settings.toolbar,
     tab_bottom: settings.tabsBottom,
     menu_hidden: settings.menuHidden,
+    always_on_top: settings.alwaysOnTop,
+    tab_locked: !!activeTab()?.locked,
+    backup_on_save: settings.backupOnSave,
+    auto_save_blur: settings.autoSaveOnBlur,
+    split_editor: settings.splitEditor,
   })
+}
+
+function applyAllSettingsLive() {
+  initTheme()
+  applyFontSize(settings.fontSize)
+  applyFont(settings.fontFamily, settings.lineHeight)
+  applyToolbarVisible(settings.toolbar)
+  applySidebarVisible(settings.sidebar)
+  applyWrapToAll(settings.wrap)
+  applyWhitespaceToAll(settings.whitespace)
+  document.body.dataset.tabs = settings.tabsBottom ? 'bottom' : 'top'
+  applyMenuHidden(settings.menuHidden)
+  void ipc.setAlwaysOnTop(settings.alwaysOnTop)
+  if (settings.splitEditor) openSplit()
+  else closeSplit(false)
+  const t = activeTab()
+  if (t) applyTabCompartments(store.view!, t)
+  refreshToolbarStates()
+  syncMenuChecks()
 }
 
 function applyFontSize(n: number) {
@@ -183,6 +225,56 @@ function applyFont(family: string, lineHeight: number) {
   document.documentElement.style.setProperty('--ed-line-height', String(lineHeight))
 }
 
+/** 缩进设置对话框(Tab / 2 空格 / 4 空格) */
+function openIndentDialog() {
+  const layer = document.getElementById('modal-layer')!
+  layer.innerHTML = ''
+  const mask = document.createElement('div')
+  mask.className = 'modal-mask'
+  const box = document.createElement('div')
+  box.className = 'modal-box'
+  const OPTS: { v: IndentStyle; label: string }[] = [
+    { v: 'tab', label: 'Tab (\\t)' },
+    { v: '2', label: '2 个空格' },
+    { v: '4', label: '4 个空格' },
+  ]
+  box.innerHTML = `
+    <div class="modal-msg">缩进设置</div>
+    <div style="margin-bottom:14px">
+      <select id="indent-sel" style="width:100%;padding:6px 8px;font:inherit;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);outline:none">
+        ${OPTS.map((o) => `<option value="${o.v}"${o.v === settings.indentStyle ? ' selected' : ''}>${o.label}</option>`).join('')}
+      </select>
+    </div>
+    <div class="modal-btns">
+      <button id="indent-cancel">取消</button>
+      <button id="indent-ok" class="primary">确定</button>
+    </div>`
+  mask.appendChild(box)
+  layer.appendChild(mask)
+  layer.classList.add('visible')
+  const close = () => {
+    document.removeEventListener('keydown', onEsc, true)
+    layer.classList.remove('visible')
+    layer.innerHTML = ''
+  }
+  const onEsc = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+    }
+  }
+  document.addEventListener('keydown', onEsc, true)
+  box.querySelector('#indent-cancel')!.addEventListener('click', close)
+  box.querySelector('#indent-ok')!.addEventListener('click', () => {
+    settings.indentStyle = (box.querySelector('#indent-sel') as HTMLSelectElement).value as IndentStyle
+    saveSettings()
+    const t = activeTab()
+    if (t) applyTabCompartments(store.view!, t)
+    close()
+  })
+}
+
 // ── 菜单动作分发 ────────────────────────────────────────
 async function dispatchAction(id: string) {
   const view = store.view
@@ -206,6 +298,12 @@ async function dispatchAction(id: string) {
     case 'open_file':
       await openFileDialog()
       break
+    case 'quick_open':
+      await openQuickOpen()
+      break
+    case 'shortcuts_help':
+      openShortcutsHelp()
+      break
     case 'save':
       await saveActive()
       break
@@ -215,6 +313,9 @@ async function dispatchAction(id: string) {
     case 'save_all':
       await saveAll()
       break
+    case 'print_doc':
+      openPrintDialog()
+      break
     case 'close_tab':
       if (activeTab()) await closeTab(activeTab()!.id)
       break
@@ -222,16 +323,20 @@ async function dispatchAction(id: string) {
       if (await confirmQuit()) getCurrentWindow().destroy()
       break
     case 'undo':
-      if (!activeTab()?.hex) undo(view)
+      if (!isTabReadOnly(activeTab())) undo(view)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'redo':
-      if (!activeTab()?.hex) redo(view)
+      if (!isTabReadOnly(activeTab())) redo(view)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'duplicate_line':
-      if (!activeTab()?.hex) duplicateLine(view)
+      if (!isTabReadOnly(activeTab())) duplicateLine(view)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'delete_line':
-      if (!activeTab()?.hex) deleteLine(view)
+      if (!isTabReadOnly(activeTab())) deleteLine(view)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'next_tab':
       cycleTab(1)
@@ -240,25 +345,50 @@ async function dispatchAction(id: string) {
       cycleTab(-1)
       break
     case 'move_line_up':
-      if (!activeTab()?.hex) moveLineUp(view)
+      if (!isTabReadOnly(activeTab())) moveLineUp(view)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'move_line_down':
-      if (!activeTab()?.hex) moveLineDown(view)
+      if (!isTabReadOnly(activeTab())) moveLineDown(view)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'open_line_below':
-      if (!activeTab()?.hex) openLineBelow(view)
+      if (!isTabReadOnly(activeTab())) openLineBelow(view)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'open_line_above':
-      if (!activeTab()?.hex) openLineAbove(view)
+      if (!isTabReadOnly(activeTab())) openLineAbove(view)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'to_upper':
-      if (!activeTab()?.hex) changeCase(true)
+      if (!isTabReadOnly(activeTab())) changeCase(true)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'to_lower':
-      if (!activeTab()?.hex) changeCase(false)
+      if (!isTabReadOnly(activeTab())) changeCase(false)
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
+      break
+    case 'case_camel':
+      convertCaseInEditor('camel')
+      break
+    case 'case_pascal':
+      convertCaseInEditor('pascal')
+      break
+    case 'case_snake':
+      convertCaseInEditor('snake')
+      break
+    case 'case_kebab':
+      convertCaseInEditor('kebab')
+      break
+    case 'case_const':
+      convertCaseInEditor('const')
+      break
+    case 'split_selection_cursors':
+      splitSelectionToCursors()
       break
     case 'insert_datetime':
-      if (!activeTab()?.hex) insertDatetime()
+      if (!isTabReadOnly(activeTab())) insertDatetime()
+      else if (activeTab()?.locked) toast('当前标签已锁定只读，请先解锁')
       break
     case 'toggle_bookmark':
       if (!activeTab()?.hex) toggleBookmark(view)
@@ -335,8 +465,49 @@ async function dispatchAction(id: string) {
     case 'select_next_occurrence':
       if (!activeTab()?.hex) selectNextOccurrence(view)
       break
+    case 'select_all_occurrences':
+      if (!activeTab()?.hex) selectSelectionMatches(view)
+      break
     case 'font_settings':
       openFontDialog()
+      break
+    case 'indent_settings':
+      openIndentDialog()
+      break
+    case 'filter_lines':
+      openFilterDialog()
+      break
+    case 'diff_open':
+      openDiffDialog()
+      break
+    case 'toggle_always_on_top':
+      settings.alwaysOnTop = !settings.alwaysOnTop
+      saveSettings()
+      void ipc.setAlwaysOnTop(settings.alwaysOnTop)
+      refreshToolbarStates()
+      syncMenuChecks()
+      break
+    case 'toggle_tab_lock': {
+      const t = activeTab()
+      if (t) toggleTabLock(t)
+      else toast('请先打开一个文件')
+      break
+    }
+    case 'toggle_split':
+      toggleSplit()
+      syncMenuChecks()
+      break
+    case 'toggle_backup_on_save':
+      settings.backupOnSave = !settings.backupOnSave
+      saveSettings()
+      syncMenuChecks()
+      toast(settings.backupOnSave ? '已开启保存时备份 .bak' : '已关闭保存时备份 .bak')
+      break
+    case 'toggle_auto_save_blur':
+      settings.autoSaveOnBlur = !settings.autoSaveOnBlur
+      saveSettings()
+      syncMenuChecks()
+      toast(settings.autoSaveOnBlur ? '已开启失焦自动保存' : '已关闭失焦自动保存')
       break
     case 'zoom_in':
       applyFontSize(settings.fontSize + 1)
@@ -361,7 +532,24 @@ async function dispatchAction(id: string) {
     case 'sort_asc':
     case 'sort_desc':
     case 'sort_unique':
+    case 'trim_trailing':
+    case 'tab_to_spaces':
+    case 'spaces_to_tab':
       await applyTool(id)
+      break
+    case 'json_escape':
+    case 'json_unescape':
+    case 'json_sort_keys':
+    case 'table_to_md':
+    case 'table_to_json':
+    case 'sql_mybatis_restore':
+    case 'regex_tester':
+    case 'export_html':
+    case 'copy_rich_html':
+    case 'ext_tools':
+    case 'export_config':
+    case 'import_config':
+      await runDevTool(id)
       break
     case 'about':
       void message(await ipc.appVersion(), {
@@ -371,9 +559,41 @@ async function dispatchAction(id: string) {
       break
     default:
       if (codecActions[id]) {
-        codecActions[id]()
+        void codecActions[id]()
       }
       break
+  }
+}
+
+async function runDevTool(id: string) {
+  const view = store.view
+  const tab = activeTab()
+  if (!view || !tab) return
+  if (id === 'regex_tester') { openRegexTester(); return }
+  if (id === 'ext_tools') { openExtToolsDialog(); return }
+  if (id === 'sql_mybatis_restore') { actionMyBatisRestore(); return }
+  if (id === 'export_html') { await exportHighlightedHtml(false); return }
+  if (id === 'copy_rich_html') { await exportHighlightedHtml(true); return }
+  if (id === 'export_config') { await exportConfig(); return }
+  if (id === 'import_config') { await importConfig(applyAllSettingsLive); return }
+  if (tab.hex) { toast('十六进制查看为只读'); return }
+  if (isTabReadOnly(tab)) { toast(tab.locked ? '当前标签已锁定只读，请先解锁' : '只读模式不可编辑'); return }
+  const sel = view.state.selection.main
+  const from = sel.empty ? 0 : Math.min(sel.from, sel.to)
+  const to = sel.empty ? view.state.doc.length : Math.max(sel.from, sel.to)
+  const text = view.state.doc.sliceString(from, to)
+  if (!text.trim()) { toast('内容为空'); return }
+  try {
+    let out = text
+    if (id === 'json_escape') out = jsonEscapeText(text)
+    else if (id === 'json_unescape') out = jsonUnescapeText(text)
+    else if (id === 'json_sort_keys') out = jsonSortKeysText(text)
+    else if (id === 'table_to_md') out = tableToMarkdown(text)
+    else if (id === 'table_to_json') out = tableToJson(text)
+    if (out !== text) view.dispatch({ changes: { from, to, insert: out } })
+    view.focus()
+  } catch (e) {
+    toast(`转换失败:${e instanceof Error ? e.message : e}`)
   }
 }
 
@@ -406,6 +626,23 @@ async function boot() {
   initTheme()
   applyFontSize(settings.fontSize)
   initTabs()
+  initSplit()
+  initExtTools()
+
+  // 侧栏「文件 | 大纲」页签切换
+  const sbFiles = el('sb-tab-files')
+  const sbOutline = el('sb-tab-outline')
+  const filetreeEl = el('filetree')
+  const outlineEl = el('outline-pane')
+  const showSidebarTab = (mode: 'files' | 'outline') => {
+    sbFiles.classList.toggle('active', mode === 'files')
+    sbOutline.classList.toggle('active', mode === 'outline')
+    filetreeEl.classList.toggle('hidden', mode !== 'files')
+    outlineEl.classList.toggle('hidden', mode !== 'outline')
+    if (mode === 'outline') refreshOutlineNow()
+  }
+  sbFiles.addEventListener('click', () => showSidebarTab('files'))
+  sbOutline.addEventListener('click', () => showSidebarTab('outline'))
 
   store.view = createView(el('editor-host'))
 
@@ -479,16 +716,55 @@ async function boot() {
     }
   })
 
+  // 跨标签跳转历史回调(Alt+←/→ 与查找结果跳转回退)
+  setTabJumpHook((tabId, pos) => {
+    if (tabId < 0) return activeTab()?.id ?? -1
+    const t = store.tabs.find((x) => x.id === tabId)
+    if (!t || !store.view) return -1
+    activate(t.id)
+    if (!t.hex) {
+      const p = Math.max(0, Math.min(pos, store.view.state.doc.length))
+      store.view.dispatch({ selection: { anchor: p }, scrollIntoView: true })
+      store.view.focus()
+    }
+    return t.id
+  })
+
+  // 失焦自动保存(仅保存有磁盘路径、非只读/未锁定且已修改的标签)
+  let blurSaving = false
+  window.addEventListener('blur', () => {
+    if (!settings.autoSaveOnBlur || blurSaving) return
+    const targets = store.tabs.filter((t) => t.path && !isTabReadOnly(t) && isDirty(t))
+    if (!targets.length) return
+    blurSaving = true
+    void (async () => {
+      try {
+        for (const t of targets) await saveTab(t)
+      } finally {
+        blurSaving = false
+      }
+    })()
+  })
+
   // 关闭窗口前确认
   getCurrentWindow().onCloseRequested(async (e) => {
     e.preventDefault()
     if (await confirmQuit()) getCurrentWindow().destroy()
   })
 
-  // 状态栏"以编码重新打开"
+  // 状态栏"以编码重新打开" / 菜单勾选同步
   window.addEventListener('litedit:reload-as', reloadAsPrompt)
-  // Ctrl+M(CM 键位表经自定义事件转发)
+  window.addEventListener('litedit:sync-menu-checks', () => syncMenuChecks())
+  window.addEventListener('litedit:sync-menu', () => {
+    applySidebarVisible(settings.sidebar)
+    syncMenuChecks()
+  })
+  // Ctrl+M / Ctrl+Alt+\ (CM 键位表经自定义事件转发)
   window.addEventListener('litedit:toggle-menubar', () => applyMenuHidden(!settings.menuHidden))
+  window.addEventListener('litedit:toggle-split', () => {
+    toggleSplit()
+    syncMenuChecks()
+  })
 
   // 会话恢复 + 命令行文件
   const restored = await restoreSession()
@@ -501,8 +777,13 @@ async function boot() {
 
   if (!restored && cli.length === 0) newFile('未命名 1.txt')
 
-  // 菜单栏隐藏偏好(隐藏后可按 Ctrl+M 呼回)
+  // 菜单栏、置顶与分屏偏好
   if (settings.menuHidden) void ipc.setMenuVisible(false)
+  if (settings.alwaysOnTop) void ipc.setAlwaysOnTop(true)
+  if (settings.splitEditor && activeTab() && !activeTab()!.hex) {
+    openSplit()
+    syncSplitOnActivate()
+  }
 
   // 字体与行距偏好
   document.documentElement.style.setProperty('--font-mono', `'${settings.fontFamily}', 'Cascadia Mono', monospace`)
@@ -522,6 +803,18 @@ void boot().catch((e) => {
   view: () => store.view,
   store,
   applyTool,
+  computeDiff,
+  filterLines,
+  fuzzyScore,
+  renderHighlightedHtml,
+  openDiffDialog,
+  openFilterDialog,
+  openPrintDialog,
+  executePrint,
+  buildPrintContent,
+  cleanupPrintStage,
+  toggleTabLock,
+  runUserCommand,
   dispatch: (id: string) => dispatchAction(id),
   openPath: (p: string) => openPath(p),
   findExport: (p?: string) => exportFindResults(p),

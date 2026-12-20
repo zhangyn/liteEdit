@@ -78,3 +78,15 @@ export function confirm3(msg: string): Promise<'save' | 'discard' | 'cancel'> {
     { label: '保存', primary: true, value: 'save' },
   ]).then((v) => v as 'save' | 'discard' | 'cancel')
 }
+
+/** 通用三选一(用于超大文件:尾部日志模式 / 完整打开 / 取消) */
+export function choose3(
+  msg: string,
+  labels: { cancel: string; alt: string; ok: string },
+): Promise<'cancel' | 'alt' | 'ok'> {
+  return build(msg, [
+    { label: labels.cancel, value: 'cancel' },
+    { label: labels.alt, value: 'alt' },
+    { label: labels.ok, primary: true, value: 'ok' },
+  ]).then((v) => v as 'cancel' | 'alt' | 'ok')
+}

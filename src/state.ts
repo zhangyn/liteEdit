@@ -24,7 +24,17 @@ export interface Tab {
   hex?: boolean
   hexData?: Uint8Array
   hexTruncated?: boolean
+  /** 大文件尾部日志模式(固定只读,不可解锁) */
+  readOnly?: boolean
+  tailLoaded?: boolean
+  /** 用户手动开启的只读锁定(可随时解锁) */
+  locked?: boolean
   dirty: boolean
+}
+
+/** 当前标签是否处于只读态(二进制/尾部日志/用户只读锁) */
+export function isTabReadOnly(t?: Tab): boolean {
+  return !!t && (!!t.readOnly || !!t.locked || !!t.hex)
 }
 
 /** 全局可变状态(对象引用共享) */
@@ -38,6 +48,8 @@ export function activeTab(): Tab | undefined {
   return store.tabs.find((t) => t.id === store.activeId)
 }
 
+export type IndentStyle = 'tab' | '2' | '4'
+
 /** 持久化设置 */
 export interface Settings {
   theme: 'light' | 'dark'
@@ -48,6 +60,11 @@ export interface Settings {
   toolbar: boolean
   tabsBottom: boolean
   menuHidden: boolean
+  alwaysOnTop: boolean
+  backupOnSave: boolean
+  autoSaveOnBlur: boolean
+  splitEditor: boolean
+  indentStyle: IndentStyle
   dupHighlight: boolean
   fontFamily: string
   lineHeight: number
@@ -60,7 +77,8 @@ export const settings: Settings = (() => {
   const def: Settings = {
     theme: 'light', wrap: false, whitespace: false, sidebar: true,
     preview: false, toolbar: true, tabsBottom: false, menuHidden: false,
-    dupHighlight: false, fontFamily: 'Consolas', lineHeight: 1.55, fontSize: 14,
+    alwaysOnTop: false, backupOnSave: false, autoSaveOnBlur: false,
+    splitEditor: false, indentStyle: 'tab', dupHighlight: false, fontFamily: 'Consolas', lineHeight: 1.55, fontSize: 14,
   }
   try {
     const raw = localStorage.getItem(SET_KEY)

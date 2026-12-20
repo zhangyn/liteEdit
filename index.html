@@ -17,13 +17,25 @@
     <div id="main">
       <div id="sidebar">
         <div id="sidebar-head">
-          <span>资源管理器</span>
+          <div id="sidebar-tabs">
+            <button id="sb-tab-files" class="sb-tab active">文件</button>
+            <button id="sb-tab-outline" class="sb-tab">大纲</button>
+          </div>
           <button id="btn-sidebar-root" class="icon-btn" title="打开文件夹作为根目录">📂</button>
         </div>
         <div id="filetree"></div>
+        <div id="outline-pane" class="hidden"><div id="outline-tree"></div></div>
       </div>
       <div id="editor-host"></div>
       <div id="hexview" class="hidden"><pre id="hexview-pre"></pre></div>
+      <div id="split-divider" class="hidden"></div>
+      <div id="split-pane" class="hidden">
+        <div id="split-head">
+          <select id="split-sel" class="diff-sel"></select>
+          <button id="split-close" class="icon-btn" title="关闭分屏 (Ctrl+Alt+\)">×</button>
+        </div>
+        <div id="editor-host-right"></div>
+      </div>
       <div id="preview-pane">
         <div id="preview-head">
           <span id="preview-title">预览</span>
@@ -42,6 +54,14 @@
       <div id="findres-list"></div>
     </div>
 
+    <div id="cmdout" class="hidden">
+      <div id="cmdout-head">
+        <span id="cmdout-info">外部命令输出</span>
+        <button id="cmdout-close" class="icon-btn" title="关闭">×</button>
+      </div>
+      <pre id="cmdout-pre"></pre>
+    </div>
+
     <div id="statusbar">
       <span id="st-pos">就绪</span>
       <span id="st-sel"></span>
@@ -50,10 +70,12 @@
       <span id="st-lang" class="st-click" title="语言(按扩展名自动识别)">纯文本</span>
       <span id="st-eol" class="st-click" title="换行符,点击切换">CRLF</span>
       <span id="st-enc" class="st-click" title="编码,点击切换/重新打开">UTF-8</span>
+      <span id="st-lock" class="st-click" title="点击锁定当前标签为只读 (Ctrl+Alt+R)">可编辑</span>
     </div>
 
     <div id="popup-layer"></div>
     <div id="modal-layer"></div>
     <div id="toast"></div>
+    <div id="print-stage" aria-hidden="true"></div>
   </body>
 </html>

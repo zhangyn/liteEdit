@@ -8,6 +8,7 @@ interface SessTab {
   p?: string
   n?: string
   d?: string
+  k?: boolean
   enc: EncName
   eol: Eol
 }
@@ -24,6 +25,7 @@ export function saveSession() {
       const s: SessTab = { enc: t.encoding, eol: t.eol }
       if (t.path) s.p = t.path
       else s.n = t.name
+      if (t.locked) s.k = true
       if (isDirty(t) && getDoc(t).length <= DRAFT_MAX) s.d = getDoc(t).toString()
       return s
     })
@@ -47,12 +49,14 @@ export async function restoreSession(): Promise<boolean> {
       if (t) {
         if (s.enc) t.encoding = s.enc
         if (s.eol) t.eol = s.eol
+        if (s.k && !t.readOnly && !t.hex) t.locked = true
         if (s.d !== undefined && !t.hex) restoreDraft(t, s.d)
       }
     } else if (s.n) {
       t = newFile(s.n, s.d ?? '')
       t.encoding = s.enc
       t.eol = s.eol
+      if (s.k) t.locked = true
       if (s.d) t.clean = null // 草稿视为未保存
     }
   }

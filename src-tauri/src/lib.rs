@@ -117,10 +117,12 @@ pub fn run() {
             commands::trash_delete,
             commands::reveal_in_explorer,
             commands::get_cli_files,
+            commands::run_shell_cmd,
             commands::app_version,
             set_menu_checks,
             set_menu_visible,
             set_recent_files,
+            set_always_on_top,
         ])
         .setup(|app| {
             let m = menu::build(app.handle())?;
@@ -150,6 +152,11 @@ fn set_menu_checks(
     toolbar: bool,
     tab_bottom: bool,
     menu_hidden: bool,
+    always_on_top: bool,
+    tab_locked: bool,
+    backup_on_save: bool,
+    auto_save_blur: bool,
+    split_editor: bool,
 ) -> Result<(), String> {
     use tauri::State;
     let ms: State<menu::MenuState> = app.state();
@@ -160,6 +167,20 @@ fn set_menu_checks(
     ms.toolbar.set_checked(toolbar).map_err(|e| e.to_string())?;
     ms.tab_bottom.set_checked(tab_bottom).map_err(|e| e.to_string())?;
     ms.menu_hidden.set_checked(menu_hidden).map_err(|e| e.to_string())?;
+    ms.always_on_top.set_checked(always_on_top).map_err(|e| e.to_string())?;
+    ms.tab_locked.set_checked(tab_locked).map_err(|e| e.to_string())?;
+    ms.backup_on_save.set_checked(backup_on_save).map_err(|e| e.to_string())?;
+    ms.auto_save_blur.set_checked(auto_save_blur).map_err(|e| e.to_string())?;
+    ms.split_editor.set_checked(split_editor).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 窗口置顶开关
+#[tauri::command]
+fn set_always_on_top(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.set_always_on_top(on).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 

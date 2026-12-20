@@ -6,15 +6,18 @@ import { decodeAs, detectEncoding, detectEol, looksBinary, normalizeEol } from '
 import { langFor } from './langs'
 import { baseExtensions, applyTabCompartments, hooks } from './editor'
 import { clearCursorHistEffect } from './cursor-history'
-import { activeTab, store, type EncName, type Tab } from './state'
+import { activeTab, isTabReadOnly, settings, store, type EncName, type Tab } from './state'
 import { addRecent, getRecents, removeRecent } from './recents'
 import { refreshStatus } from './statusbar'
 import { toast } from './toast'
-import { confirm3, confirmModal } from './modal'
+import { choose3, confirm3, confirmModal } from './modal'
 import { showPopup } from './popup'
 import { refreshPreview } from './preview'
 import { saveSession } from './session'
-import { sidebarFollow } from './sidebar'
+import { revealInSidebar, sidebarFollow } from './sidebar'
+import { isNavigatingTab, pruneTabHistory, recordTabJump } from './cursor-history'
+import { getRightDoc, notifyLeftDocChange, syncSplitLock, syncSplitOnActivate, syncSplitOnClose } from './split'
+import { scheduleOutlineRefresh } from './outline'
 
 export function syncRecentsMenu() {
   void ipc.setRecentFiles(getRecents()).catch(() => {})
@@ -39,6 +42,42 @@ function samePath(a: string | null | undefined, b: string | null | undefined): b
 }
 
 const HEX_DISPLAY = 256 * 1024
+const TAIL_BYTES = 2 * 1024 * 1024
+
+function extractTailText(bytes: Uint8Array): string {
+  const start = Math.max(0, bytes.length - TAIL_BYTES)
+  const slice = bytes.subarray(start)
+  const raw = new TextDecoder('utf-8', { fatal: false }).decode(slice)
+  // 跳过截断处可能残缺的首行,从第一个完整行开始展示
+  if (start > 0) {
+    const nl = raw.indexOf('\n')
+    if (nl >= 0 && nl < raw.length - 1) return raw.slice(nl + 1)
+  }
+  return raw
+}
+
+const LOCK_SVG =
+  '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M5 7V5a3 3 0 0 1 6 0v2h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h1zm1.5 0h3V5a1.5 1.5 0 0 0-3 0v2z"/></svg>'
+
+/** 切换标签的用户只读锁定状态(大文件尾部日志/十六进制固定只读,不允许解锁) */
+export function toggleTabLock(t: Tab) {
+  if (t.readOnly) {
+    toast('尾部日志模式固定为只读，不可解锁')
+    return
+  }
+  if (t.hex) {
+    toast('十六进制模式固定为只读')
+    return
+  }
+  t.locked = !t.locked
+  if (t.id === store.activeId && store.view) applyTabCompartments(store.view, t)
+  syncSplitLock(t)
+  renderTabs()
+  refreshStatus()
+  window.dispatchEvent(new CustomEvent('litedit:sync-menu-checks'))
+  saveSession()
+  toast(t.locked ? '已锁定当前标签为只读' : '已解除只读锁定')
+}
 
 // ── 标签渲染 ────────────────────────────────────────────
 export function renderTabs() {
@@ -46,8 +85,15 @@ export function renderTabs() {
   box.innerHTML = ''
   for (const t of store.tabs) {
     const div = document.createElement('div')
-    div.className = 'tab' + (t.id === store.activeId ? ' active' : '') + (t.dirty ? ' dirty' : '')
+    div.className = 'tab' + (t.id === store.activeId ? ' active' : '') + (t.dirty ? ' dirty' : '') + (t.locked || t.readOnly ? ' locked' : '')
     div.title = t.path ?? t.name
+    if (t.locked || t.readOnly) {
+      const lock = document.createElement('span')
+      lock.className = 'tab-lock'
+      lock.title = t.readOnly ? '固定只读' : '已锁定只读 (Ctrl+Alt+R 解除)'
+      lock.innerHTML = LOCK_SVG
+      div.appendChild(lock)
+    }
     const name = document.createElement('span')
     name.className = 'tab-name'
     name.textContent = t.name
@@ -74,12 +120,39 @@ export function renderTabs() {
     })
     div.addEventListener('contextmenu', (e) => {
       e.preventDefault()
+      const idx = store.tabs.indexOf(div === null ? t : t)
+      const hasRight = idx >= 0 && idx < store.tabs.length - 1
+      const hasClean = store.tabs.some((x) => !x.hex && !x.readOnly && !isDirty(x))
       showPopup(e.clientX, e.clientY, [
         { label: '关闭标签', action: () => void closeTab(t.id) },
         { label: '关闭其他', action: () => void closeOthers(t.id) },
+        { label: '关闭右侧', disabled: !hasRight, action: () => void closeRight(t.id) },
+        { label: '关闭未修改标签', disabled: !hasClean, action: () => void closeCleanTabs() },
+        { label: '全部关闭', action: () => void closeAllTabs() },
         { sep: true },
-        { label: '在资源管理器中显示', disabled: !t.path, action: () => t.path && void ipc.reveal(t.path) },
+        { label: '复制文件名', disabled: !t.path, action: () => t.path && void navigator.clipboard.writeText(t.name) },
+        { label: '复制所在目录', disabled: !t.path, action: () => t.path && void navigator.clipboard.writeText(dirname(t.path)) },
         { label: '复制文件路径', disabled: !t.path, action: () => t.path && void navigator.clipboard.writeText(t.path) },
+        { sep: true },
+        {
+          label: '在侧栏中定位',
+          disabled: !t.path,
+          action: () => {
+            if (!t.path) return
+            if (!settings.sidebar) {
+              settings.sidebar = true
+              window.dispatchEvent(new CustomEvent('litedit:sync-menu'))
+            }
+            void revealInSidebar(t.path)
+          },
+        },
+        { label: '在资源管理器中显示', disabled: !t.path, action: () => t.path && void ipc.reveal(t.path) },
+        { sep: true },
+        {
+          label: t.locked ? '解除只读锁定' : '锁定只读',
+          disabled: !!t.readOnly || !!t.hex,
+          action: () => toggleTabLock(t),
+        },
       ])
     })
     box.appendChild(div)
@@ -100,6 +173,8 @@ function makeState(docText: string): EditorState {
 }
 
 export function getDoc(t: Tab) {
+  const right = getRightDoc(t.id)
+  if (right) return right
   return t.id === store.activeId ? store.view!.state.doc : t.state.doc
 }
 
@@ -155,14 +230,48 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
     syncRecentsMenu()
     return null
   }
-  if (bytes.length > BIG_FILE && !opts.silent) {
-    const ok = await confirmModal(`文件超过 20MB(${(bytes.length / 1048576).toFixed(1)} MB),打开可能较慢。继续吗?`)
-    if (!ok) return null
-  }
   // 二进制检测:BOM 之外的 0x00 字节视为二进制 → 十六进制只读查看
   const hasBom = (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) ||
     (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)
-  if (!hasBom && looksBinary(bytes)) {
+  const isBin = !hasBom && looksBinary(bytes)
+
+  if (bytes.length > BIG_FILE && !opts.silent && !isBin) {
+    const act = await choose3(
+      `「${basename(path)}」超过 20MB(${(bytes.length / 1048576).toFixed(1)} MB)，完整打开可能较慢。`,
+      { cancel: '取消', alt: '完整打开', ok: '仅尾部 2MB(日志模式)' },
+    )
+    if (act === 'cancel') return null
+    if (act === 'ok') {
+      const tailText = extractTailText(bytes).replace(/\r\n?/g, '\n')
+      const st = makeState(tailText)
+      const t: Tab = {
+        id: nextId++,
+        path,
+        name: `${basename(path)} [尾部]`,
+        state: st,
+        scrollTop: 0,
+        clean: st.doc,
+        encoding: 'utf-8',
+        eol: detectEol(tailText),
+        mtimeMs: 0,
+        fileSize: bytes.length,
+        langLabel: '纯文本',
+        readOnly: true,
+        tailLoaded: true,
+        dirty: false,
+      }
+      void ipc.statFile(path).then((r) => {
+        t.mtimeMs = r.mtime_ms
+      }).catch(() => {})
+      addTab(t)
+      addRecent(path)
+      syncRecentsMenu()
+      toast('已以尾部 2MB 只读日志模式打开')
+      return t
+    }
+  }
+
+  if (isBin) {
     if (!opts.silent) {
       const ok = await confirmModal(`「${basename(path)}」是二进制文件,以十六进制模式打开吗?`)
       if (!ok) return null
@@ -246,6 +355,9 @@ export function activate(id: number) {
   const view = store.view!
   const same = prev?.id === id
   if (prev && !same) {
+    if (!isNavigatingTab() && !prev.hex) {
+      recordTabJump(prev.id, view.state.selection.main.head)
+    }
     prev.state = view.state
     prev.scrollTop = view.scrollDOM.scrollTop
   }
@@ -270,6 +382,9 @@ export function activate(id: number) {
   sidebarFollow(t)
   refreshPreview()
   if (!t.hex) view.focus()
+  syncSplitOnActivate()
+  scheduleOutlineRefresh()
+  window.dispatchEvent(new CustomEvent('litedit:sync-menu-checks'))
   saveSession()
 }
 
@@ -324,6 +439,14 @@ export async function saveTab(t: Tab, as = false): Promise<boolean> {
     toast('十六进制查看为只读')
     return false
   }
+  if (t.readOnly && !as) {
+    toast('尾部日志只读模式不可直接覆盖原文件，请使用另存为')
+    return false
+  }
+  if (t.locked && !as) {
+    toast('当前标签已锁定只读，请先解锁再保存')
+    return false
+  }
   let path = t.path
   if (!path || as) {
     const p = await saveDialog({
@@ -339,7 +462,7 @@ export async function saveTab(t: Tab, as = false): Promise<boolean> {
   const text = normalizeEol(savedDoc.toString(), t.eol)
   let hadErr = false
   try {
-    const [, had] = await ipc.writeText(path, text, t.encoding)
+    const [, had] = await ipc.writeText(path, text, t.encoding, settings.backupOnSave && !as)
     hadErr = had
   } catch (e) {
     toast(`保存失败:${e}`)
@@ -377,7 +500,7 @@ export async function saveActive(as = false) {
 
 export async function saveAll() {
   for (const t of [...store.tabs]) {
-    if (!t.hex && isDirty(t)) await saveTab(t)
+    if (!t.hex && !isTabReadOnly(t) && isDirty(t)) await saveTab(t)
   }
 }
 
@@ -424,6 +547,9 @@ export async function closeTab(id: number, skipConfirm = false): Promise<boolean
       renderTabs()
     }
     saveSession()
+    pruneTabHistory(new Set(store.tabs.map((x) => x.id)))
+    syncSplitOnClose(id)
+    scheduleOutlineRefresh()
     return true
   } finally {
     closingIds.delete(id)
@@ -433,6 +559,28 @@ export async function closeTab(id: number, skipConfirm = false): Promise<boolean
 async function closeOthers(keepId: number) {
   for (const t of [...store.tabs]) {
     if (t.id !== keepId && !(await closeTab(t.id))) break
+  }
+}
+
+async function closeRight(anchorId: number) {
+  const idx = store.tabs.findIndex((x) => x.id === anchorId)
+  if (idx < 0) return
+  for (const t of store.tabs.slice(idx + 1)) {
+    if (!(await closeTab(t.id))) break
+  }
+}
+
+async function closeCleanTabs() {
+  for (const t of [...store.tabs]) {
+    if (!t.hex && !isTabReadOnly(t) && !isDirty(t)) {
+      await closeTab(t.id, true)
+    }
+  }
+}
+
+async function closeAllTabs() {
+  for (const t of [...store.tabs]) {
+    if (!(await closeTab(t.id))) break
   }
 }
 
@@ -446,7 +594,7 @@ export function cycleTab(dir: 1 | -1) {
 
 /** 退出前检查全部脏标签 */
 export async function confirmQuit(): Promise<boolean> {
-  const dirty = store.tabs.filter((t) => !t.hex && isDirty(t))
+  const dirty = store.tabs.filter((t) => !t.hex && !t.readOnly && isDirty(t))
   if (dirty.length === 0) return true
   if (dirty.length === 1) {
     const act = await confirm3(`${dirty[0].name} 有未保存的更改。`)
@@ -470,6 +618,26 @@ export async function reloadTab(t: Tab, silent = false): Promise<void> {
       if (t.id === store.activeId) renderHex(t)
       refreshStatus()
       if (!silent) toast('已从磁盘重新加载')
+      return
+    }
+    if (t.tailLoaded) {
+      const tailText = extractTailText(bytes).replace(/\r\n?/g, '\n')
+      const histEff = clearCursorHistEffect.of(null)
+      if (t.id === store.activeId) {
+        const view = store.view!
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: tailText }, effects: histEff })
+        t.state = view.state
+        t.clean = view.state.doc
+      } else {
+        t.state = t.state.update({ changes: { from: 0, to: t.state.doc.length, insert: tailText }, effects: histEff }).state
+        t.clean = t.state.doc
+      }
+      t.mtimeMs = st.mtime_ms
+      t.fileSize = st.size
+      t.dirty = false
+      if (!silent) toast('已刷新尾部 2MB 日志')
+      renderTabs()
+      refreshStatus()
       return
     }
     const { enc, text } = detectEncoding(bytes)
@@ -601,6 +769,8 @@ export function initTabs() {
     }
     refreshStatus()
     refreshPreview()
+    notifyLeftDocChange()
+    scheduleOutlineRefresh()
     scheduleDirtyCheck()
   }
   syncRecentsMenu()

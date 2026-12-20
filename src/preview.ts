@@ -1,5 +1,4 @@
 import { settings, saveSettings, activeTab, store, type Tab } from './state'
-import { ipc } from './ipc'
 import { toast } from './toast'
 
 const PREVIEW_MAX = 1_000_000
@@ -68,7 +67,7 @@ export function initPreview() {
   el('btn-preview-close').addEventListener('click', () => {
     settings.preview = false
     saveSettings()
-    void ipc.setMenuChecks({ wrap: settings.wrap, whitespace: settings.whitespace, sidebar: settings.sidebar, preview: false, toolbar: settings.toolbar, tab_bottom: settings.tabsBottom, menu_hidden: settings.menuHidden })
+    window.dispatchEvent(new CustomEvent('litedit:sync-menu'))
     refreshPreview()
   })
 }

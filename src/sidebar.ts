@@ -59,11 +59,28 @@ export function sidebarFollow(t: Tab) {
   renderTree()
 }
 
+export function getSidebarRoot(): string | null {
+  return root
+}
+
 export async function setRoot(p: string) {
   root = p
   expanded.clear()
   expanded.add(p)
   await renderTree()
+}
+
+/** 在侧栏文件树中定位指定文件(自动切根目录、展开祖先并滚动到可见区) */
+export async function revealInSidebar(filePath: string) {
+  const dir = dirname(filePath)
+  root = dir
+  expanded.clear()
+  expanded.add(dir)
+  activeFile = filePath
+  el('sidebar').classList.remove('hidden')
+  await renderTree()
+  const active = el('filetree').querySelector('.tree-node.active') as HTMLElement | null
+  active?.scrollIntoView({ block: 'nearest' })
 }
 
 export function initSidebar() {

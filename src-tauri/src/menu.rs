@@ -13,6 +13,11 @@ pub struct MenuState {
     pub toolbar: CheckMenuItem<tauri::Wry>,
     pub tab_bottom: CheckMenuItem<tauri::Wry>,
     pub menu_hidden: CheckMenuItem<tauri::Wry>,
+    pub always_on_top: CheckMenuItem<tauri::Wry>,
+    pub tab_locked: CheckMenuItem<tauri::Wry>,
+    pub backup_on_save: CheckMenuItem<tauri::Wry>,
+    pub auto_save_blur: CheckMenuItem<tauri::Wry>,
+    pub split_editor: CheckMenuItem<tauri::Wry>,
     pub recent_sub: Submenu<tauri::Wry>,
     pub recent_items: Vec<MenuItem<tauri::Wry>>,
     pub recent_sep: PredefinedMenuItem<tauri::Wry>,
@@ -52,6 +57,8 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&MenuItem::with_id(app, "save_as", "另存为…", true, Some("Ctrl+Shift+S"))?)
         .item(&MenuItem::with_id(app, "save_all", "全部保存", true, Some("Ctrl+Alt+S"))?)
         .separator()
+        .item(&MenuItem::with_id(app, "print_doc", "打印 / 导出 PDF…", true, Some("Ctrl+Shift+P"))?)
+        .separator()
         .item(&MenuItem::with_id(app, "close_tab", "关闭标签", true, Some("Ctrl+W"))?)
         .separator()
         .item(&recent_sub)
@@ -82,9 +89,20 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .separator()
         .item(&MenuItem::with_id(app, "to_upper", "转换为大写  Ctrl+Shift+U", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "to_lower", "转换为小写  Ctrl+U", true, None::<&str>)?)
+        .item(&{
+            SubmenuBuilder::new(app, "命名风格转换")
+                .item(&MenuItem::with_id(app, "case_camel", "camelCase (小驼峰)", true, None::<&str>)?)
+                .item(&MenuItem::with_id(app, "case_pascal", "PascalCase (大驼峰)", true, None::<&str>)?)
+                .item(&MenuItem::with_id(app, "case_snake", "snake_case (下划线)", true, None::<&str>)?)
+                .item(&MenuItem::with_id(app, "case_kebab", "kebab-case (短横线)", true, None::<&str>)?)
+                .item(&MenuItem::with_id(app, "case_const", "CONSTANT_CASE (常量)", true, None::<&str>)?)
+                .build()?
+        })
+        .item(&MenuItem::with_id(app, "split_selection_cursors", "选区拆分为行末多光标", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "insert_datetime", "插入日期时间  Ctrl+;", true, None::<&str>)?)
         .separator()
         .item(&MenuItem::with_id(app, "select_next_occurrence", "选中下一个相同词  Ctrl+Alt+D", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "select_all_occurrences", "全选所有相同词  Ctrl+Shift+L", true, None::<&str>)?)
         .separator()
         .item(&MenuItem::with_id(app, "toggle_bookmark", "切换书签  Ctrl+F2", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "next_bookmark", "下一个书签  F2", true, None::<&str>)?)
@@ -114,6 +132,11 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let toolbar = CheckMenuItem::with_id(app, "toggle_toolbar", "工具栏", true, true, None::<&str>)?;
     let tab_bottom = CheckMenuItem::with_id(app, "toggle_tabs_bottom", "页签在下方", true, false, None::<&str>)?;
     let menu_hidden = CheckMenuItem::with_id(app, "toggle_menubar", "隐藏菜单栏  Ctrl+M", true, false, None::<&str>)?;
+    let always_on_top = CheckMenuItem::with_id(app, "toggle_always_on_top", "窗口置顶", true, false, Some("Ctrl+Alt+P"))?;
+    let split_editor = CheckMenuItem::with_id(app, "toggle_split", "左右分屏", true, false, Some("Ctrl+Alt+Backslash"))?;
+    let tab_locked = CheckMenuItem::with_id(app, "toggle_tab_lock", "只读锁定当前标签", true, false, Some("Ctrl+Alt+R"))?;
+    let backup_on_save = CheckMenuItem::with_id(app, "toggle_backup_on_save", "保存时备份 .bak", true, false, None::<&str>)?;
+    let auto_save_blur = CheckMenuItem::with_id(app, "toggle_auto_save_blur", "失焦自动保存", true, false, None::<&str>)?;
     let view = SubmenuBuilder::new(app, "查看")
         .item(&wrap)
         .item(&whitespace)
@@ -121,9 +144,18 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&toolbar)
         .item(&sidebar)
         .item(&preview)
+        .item(&split_editor)
+        .item(&always_on_top)
+        .item(&tab_locked)
         .separator()
         .item(&tab_bottom)
         .item(&menu_hidden)
+        .separator()
+        .item(&backup_on_save)
+        .item(&auto_save_blur)
+        .separator()
+        .item(&MenuItem::with_id(app, "font_settings", "字体设置…", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "indent_settings", "缩进设置…", true, None::<&str>)?)
         .separator()
         .item(&MenuItem::with_id(app, "zoom_in", "字号增大", true, Some("Ctrl+Equal"))?)
         .item(&MenuItem::with_id(app, "zoom_out", "字号减小", true, Some("Ctrl+Minus"))?)
@@ -141,26 +173,55 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .separator()
         .item(&MenuItem::with_id(app, "json_format", "JSON 格式化  Ctrl+5", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "json_minify", "JSON 压缩  Ctrl+6", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "json_escape", "JSON 字符串转义", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "json_unescape", "JSON 字符串反转义", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "json_sort_keys", "JSON 按 Key 字母排序", true, None::<&str>)?)
         .separator()
         .item(&MenuItem::with_id(app, "sql_format", "SQL 格式化  Ctrl+7", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "sql_minify", "SQL 压缩  Ctrl+8", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "sql_mybatis_restore", "MyBatis 日志还原 SQL", true, None::<&str>)?)
         .separator()
         .item(&MenuItem::with_id(app, "sort_asc", "行排序(升序)", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "sort_desc", "行排序(降序)", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "sort_unique", "删除重复行", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "trim_trailing", "去除行尾空格", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "tab_to_spaces", "Tab 转空格", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "spaces_to_tab", "行首空格转 Tab", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "table_to_md", "表格(CSV/TSV) → Markdown", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "table_to_json", "表格(CSV/TSV) → JSON 数组", true, None::<&str>)?)
+        .separator()
+        .item(&MenuItem::with_id(app, "filter_lines", "按行筛选(日志)…  Ctrl+Alt+L", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "diff_open", "双栏文本对比 (Diff)…", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "regex_tester", "正则表达式测试器…", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "ext_tools", "外部命令运行…", true, None::<&str>)?)
+        .separator()
+        .item(&MenuItem::with_id(app, "export_html", "导出为高亮 HTML…", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "copy_rich_html", "复制为高亮富文本", true, None::<&str>)?)
         .separator()
         .item(&MenuItem::with_id(app, "codec_ts_to_date", "时间戳 → 日期时间", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "codec_date_to_ts", "日期时间 → 时间戳", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "codec_color_convert", "颜色值 HEX ↔ RGB 互转", true, None::<&str>)?)
         .separator()
         .item(&MenuItem::with_id(app, "codec_b64_encode", "Base64 编码", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "codec_b64_decode", "Base64 解码", true, None::<&str>)?)
         .separator()
         .item(&MenuItem::with_id(app, "codec_url_encode", "URL 编码", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "codec_url_decode", "URL 解码", true, None::<&str>)?)
+        .separator()
+        .item(&MenuItem::with_id(app, "codec_unicode_escape", "Unicode / 中文 → \\uXXXX", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "codec_unicode_unescape", "\\uXXXX → 中文 / Unicode", true, None::<&str>)?)
+        .separator()
+        .item(&MenuItem::with_id(app, "codec_jwt_decode", "JWT 解码(新标签查看)", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "codec_hash", "计算 MD5 / SHA-256…", true, None::<&str>)?)
         .build()?;
 
     // ── 帮助 ──────────────────────────────────────────────
     let help = SubmenuBuilder::new(app, "帮助")
+        .item(&MenuItem::with_id(app, "shortcuts_help", "快捷键速查表  F1", true, None::<&str>)?)
+        .separator()
+        .item(&MenuItem::with_id(app, "export_config", "导出配置…", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "import_config", "导入配置…", true, None::<&str>)?)
+        .separator()
         .item(&MenuItem::with_id(app, "about", "关于 LiteEdit", true, None::<&str>)?)
         .build()?;
 
@@ -175,6 +236,11 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         toolbar: toolbar.clone(),
         tab_bottom: tab_bottom.clone(),
         menu_hidden: menu_hidden.clone(),
+        always_on_top: always_on_top.clone(),
+        tab_locked: tab_locked.clone(),
+        backup_on_save: backup_on_save.clone(),
+        auto_save_blur: auto_save_blur.clone(),
+        split_editor: split_editor.clone(),
         recent_sub,
         recent_items,
         recent_sep,

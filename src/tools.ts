@@ -1,10 +1,11 @@
-import { store, activeTab } from './state'
+import { store, activeTab, isTabReadOnly, settings } from './state'
 import { toast } from './toast'
 
 export type ToolKind =
   | 'json_format' | 'json_minify' | 'sql_format' | 'sql_minify'
   | 'list_single' | 'list_double' | 'list_none' | 'list_restore'
   | 'sort_asc' | 'sort_desc' | 'sort_unique'
+  | 'trim_trailing' | 'tab_to_spaces' | 'spaces_to_tab'
 
 /** SQL 无损压缩:字符串/注释原样保留,仅折叠其外部的空白 */
 function sqlCompact(sql: string): string {
@@ -159,6 +160,41 @@ function sortLines(text: string, mode: 'asc' | 'desc' | 'unique'): string {
   return lines.join('\n')
 }
 
+/** 去除每行尾部多余空格/Tab */
+function trimTrailing(text: string): string {
+  return text.replace(/[ \t]+$/gm, '')
+}
+
+/** Tab 转空格(按当前缩进宽度列对齐展开) */
+function tabToSpaces(text: string): string {
+  const w = settings.indentStyle === 'tab' ? 4 : Number(settings.indentStyle)
+  return text
+    .split('\n')
+    .map((line) => {
+      let out = ''
+      let col = 0
+      for (const ch of line) {
+        if (ch === '\t') {
+          const add = w - (col % w)
+          out += ' '.repeat(add)
+          col += add
+        } else {
+          out += ch
+          col++
+        }
+      }
+      return out
+    })
+    .join('\n')
+}
+
+/** 行首缩进空格转 Tab */
+function spacesToTab(text: string): string {
+  const w = settings.indentStyle === 'tab' ? 4 : Number(settings.indentStyle)
+  const re = new RegExp(`^((?: {${w}})+)`, 'gm')
+  return text.replace(re, (m) => '\t'.repeat(m.length / w))
+}
+
 async function transform(kind: ToolKind, text: string): Promise<string> {
   if (kind === 'json_format') return JSON.stringify(JSON.parse(text), null, 2) + '\n'
   if (kind === 'json_minify') return JSON.stringify(JSON.parse(text))
@@ -173,6 +209,9 @@ async function transform(kind: ToolKind, text: string): Promise<string> {
   if (kind === 'sort_asc') return sortLines(text, 'asc')
   if (kind === 'sort_desc') return sortLines(text, 'desc')
   if (kind === 'sort_unique') return sortLines(text, 'unique')
+  if (kind === 'trim_trailing') return trimTrailing(text)
+  if (kind === 'tab_to_spaces') return tabToSpaces(text)
+  if (kind === 'spaces_to_tab') return spacesToTab(text)
   return sqlCompact(text)
 }
 
@@ -188,6 +227,9 @@ const LABELS: Record<ToolKind, string> = {
   sort_asc: '行排序(升序)',
   sort_desc: '行排序(降序)',
   sort_unique: '删除重复行',
+  trim_trailing: '去除行尾空格',
+  tab_to_spaces: 'Tab 转空格',
+  spaces_to_tab: '行首空格转 Tab',
 }
 
 /** 静默工具:列表合并/还原高频操作,不弹 toast 避免打断编辑节奏 */
@@ -198,8 +240,8 @@ export async function applyTool(kind: ToolKind) {
   const view = store.view
   const tab = activeTab()
   if (!view || !tab) return
-  if (tab.hex) {
-    toast('十六进制查看为只读')
+  if (isTabReadOnly(tab)) {
+    toast(tab.locked ? '当前标签已锁定只读，请先解锁' : '只读模式不可编辑')
     return
   }
   const quiet = QUIET_TOOLS.has(kind)
