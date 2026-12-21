@@ -1,0 +1,7 @@
+# 统一按 LF 存储与检出,避免 Windows 环境下整仓 CRLF 假改动
+* text=auto eol=lf
+
+# 二进制资源
+*.png binary
+*.ico binary
+*.icns binary

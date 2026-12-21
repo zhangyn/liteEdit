@@ -8,6 +8,8 @@ import { toast } from './toast'
 export function startWatch() {
   let busy = false
   window.setInterval(async () => {
+    // 窗口最小化/后台时不轮询:没人看,也省掉每秒一轮的 IPC
+    if (document.hidden) return
     if (busy) return
     busy = true
     try {

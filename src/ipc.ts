@@ -26,6 +26,8 @@ export const ipc = {
   trashDelete: (path: string) => invoke<void>('trash_delete', { path }),
   reveal: (path: string) => invoke<void>('reveal_in_explorer', { path }),
   cliFiles: () => invoke<string[]>('get_cli_files'),
+  readSession: () => invoke<string | null>('read_session'),
+  writeSession: (text: string) => invoke<void>('write_session', { text }),
   appVersion: () => invoke<string>('app_version'),
   setMenuChecks: (v: {
     wrap: boolean

@@ -32,6 +32,8 @@ pub fn run() {
             commands::reveal_in_explorer,
             commands::get_cli_files,
             commands::app_version,
+            commands::read_session,
+            commands::write_session,
             set_menu_checks,
             set_menu_visible,
         ])

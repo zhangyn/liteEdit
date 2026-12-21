@@ -100,6 +100,8 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&MenuItem::with_id(app, "zoom_reset", "字号重置", true, Some("Ctrl+Digit0"))?)
         .separator()
         .item(&MenuItem::with_id(app, "toggle_theme", "切换深浅主题", true, Some("Ctrl+Alt+T"))?)
+        .separator()
+        .item(&MenuItem::with_id(app, "command_palette", "命令面板  Ctrl+Shift+P", true, None::<&str>)?)
         .build()?;
 
     // ── 工具 ──────────────────────────────────────────────
@@ -127,6 +129,8 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .separator()
         .item(&MenuItem::with_id(app, "codec_url_encode", "URL 编码", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "codec_url_decode", "URL 解码", true, None::<&str>)?)
+        .separator()
+        .item(&MenuItem::with_id(app, "diff_tabs", "对比两个标签(diff)  Ctrl+Shift+D", true, None::<&str>)?)
         .build()?;
 
     // ── 帮助 ──────────────────────────────────────────────

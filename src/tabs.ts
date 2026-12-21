@@ -129,6 +129,12 @@ export function newFile(name?: string, content = ''): Tab {
 const BIG_FILE = 20 * 1024 * 1024
 
 export async function openPath(path: string, opts: { silent?: boolean } = {}): Promise<Tab | null> {
+  // TEMP-BENCH: 阶段打点写入窗口标题,便于外部观测卡在哪一步
+  const BT0 = performance.now()
+  const bench = (msg: string) => {
+    getCurrentWindow().setTitle(`BENCH ${msg} ${Math.round(performance.now() - BT0)}ms`).catch(() => {})
+  }
+  bench('start')
   const existing = store.tabs.find((t) => t.path === path)
   if (existing) {
     activate(existing.id)
@@ -142,6 +148,7 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
     removeRecent(path)
     return null
   }
+  bench('read-done')
   if (bytes.length > BIG_FILE && !opts.silent) {
     const ok = await confirmModal(`文件超过 20MB(${(bytes.length / 1048576).toFixed(1)} MB),打开可能较慢。继续吗?`)
     if (!ok) return null
@@ -181,8 +188,11 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
     return t
   }
   const { enc, text } = detectEncoding(bytes)
+  bench('decode-done')
   const docText = text.replace(/\r\n?/g, '\n')
+  bench('eol-done')
   const st = makeState(docText)
+  bench('state-done')
   const t: Tab = {
     id: nextId++,
     path,
@@ -201,8 +211,10 @@ export async function openPath(path: string, opts: { silent?: boolean } = {}): P
     t.mtimeMs = r.mtime_ms
   }).catch(() => {})
   addTab(t)
+  bench('activated')
   addRecent(path)
   void attachLang(t)
+  bench('returned')
   return t
 }
 

@@ -17,6 +17,8 @@ import { applyTool } from './tools'
 import { codecActions } from './codecs'
 import { initFindInFiles, openFindInFilesDialog, exportFindResults } from './findinfiles'
 import { initToolbar, applyToolbarVisible, refreshToolbarStates } from './toolbar'
+import { initPalette, openPalette } from './palette'
+import { openDiff } from './diff'
 
 /** 全局快捷键兜底表(原生菜单加速键失效时也能用;同一动作 120ms 内去重防双触发) */
 const KEY_ACTIONS: Record<string, string> = {
@@ -26,6 +28,7 @@ const KEY_ACTIONS: Record<string, string> = {
   'Ctrl+z': 'undo', 'Ctrl+y': 'redo',
   'Ctrl+f': 'find', 'Ctrl+h': 'replace', 'F3': 'find_next', 'Shift+F3': 'find_prev',
   'Ctrl+Shift+f': 'find_in_files',
+  'Ctrl+Shift+p': 'command_palette', 'Ctrl+Shift+d': 'diff_tabs',
   'Ctrl+g': 'goto', 'Ctrl+d': 'duplicate_line', 'Ctrl+Shift+k': 'delete_line',
   'Ctrl+Alt+ArrowUp': 'move_line_up', 'Ctrl+Alt+ArrowDown': 'move_line_down',
   'Ctrl+Alt+d': 'select_next_occurrence',
@@ -40,7 +43,7 @@ const KEY_ACTIONS: Record<string, string> = {
 import { initStatusbar, refreshStatus } from './statusbar'
 import { initSidebar, applySidebarVisible, setRoot, renderTree } from './sidebar'
 import { initPreview, refreshPreview, previewHintFor } from './preview'
-import { restoreSession } from './session'
+import { restoreSession, saveSessionNow } from './session'
 import { startWatch } from './watch'
 import { initTheme, toggleTheme } from './theme'
 import { toast } from './toast'
@@ -200,7 +203,10 @@ async function dispatchAction(id: string) {
       if (activeTab()) await closeTab(activeTab()!.id)
       break
     case 'quit':
-      if (await confirmQuit()) getCurrentWindow().destroy()
+      if (await confirmQuit()) {
+        await saveSessionNow()
+        getCurrentWindow().destroy()
+      }
       break
     case 'undo':
       undo(view)
@@ -256,6 +262,12 @@ async function dispatchAction(id: string) {
       break
     case 'find_in_files':
       openFindInFilesDialog()
+      break
+    case 'command_palette':
+      openPalette()
+      break
+    case 'diff_tabs':
+      openDiff()
       break
     case 'find_next':
       findNext(view)
@@ -428,6 +440,7 @@ async function boot() {
   initSidebar()
   applySidebarVisible(settings.sidebar)
   initToolbar((id) => void dispatchAction(id))
+  initPalette((id) => void dispatchAction(id))
   applyToolbarVisible(settings.toolbar)
   refreshToolbarStates()
   document.body.dataset.tabs = settings.tabsBottom ? 'bottom' : 'top'
@@ -452,7 +465,10 @@ async function boot() {
   // 关闭窗口前确认
   getCurrentWindow().onCloseRequested(async (e) => {
     e.preventDefault()
-    if (await confirmQuit()) getCurrentWindow().destroy()
+    if (await confirmQuit()) {
+      await saveSessionNow()
+      getCurrentWindow().destroy()
+    }
   })
 
   // 状态栏"以编码重新打开"

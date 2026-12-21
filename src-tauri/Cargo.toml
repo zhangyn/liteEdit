@@ -1,8 +1,8 @@
 [package]
 name = "litedit"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "LiteEdit — 类 EditPlus 的轻量 Windows 文本编辑器"
+authors = ["zhangyn"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -24,7 +24,6 @@ tauri-plugin-single-instance = "2"
 encoding_rs = "0.8"
 trash = "5"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 # 体积优化:优先尺寸而非速度(文本编辑负载下差异可忽略)
 [profile.release]

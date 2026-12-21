@@ -61,9 +61,8 @@ export function detectEol(text: string): Eol {
 }
 
 export function normalizeEol(text: string, eol: Eol): string {
-  if (eol === '\n') return text.replace(/\r\n?/g, '\n')
-  if (eol === '\r\n') return text.replace(/\r\n?/g, '\r\n').replace(/\n/g, '\r\n')
-  return text.replace(/\r\n|\n/g, '\r')
+  // 单次扫描统一换行。链式 replace 会先转出 \r\n 再被下一条规则加工成 \r\r\n
+  return text.replace(/\r\n|\r|\n/g, eol)
 }
 
 export const EOL_LABELS: Record<Eol, string> = { '\r\n': 'CRLF', '\n': 'LF', '\r': 'CR' }
