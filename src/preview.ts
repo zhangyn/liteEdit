@@ -1,5 +1,4 @@
 import { settings, saveSettings, activeTab, store, type Tab } from './state'
-import { ipc } from './ipc'
 import { toast } from './toast'
 
 const PREVIEW_MAX = 1_000_000
@@ -45,6 +44,7 @@ async function render(t: Tab, isMd: boolean) {
     body.className = 'md'
     try {
       const md = await getMd()
+      if (activeTab()?.id !== t.id || !settings.preview) return
       body.innerHTML = md.render(text)
     } catch {
       body.textContent = text
@@ -67,7 +67,7 @@ export function initPreview() {
   el('btn-preview-close').addEventListener('click', () => {
     settings.preview = false
     saveSettings()
-    void ipc.setMenuChecks({ wrap: settings.wrap, whitespace: settings.whitespace, sidebar: settings.sidebar, preview: false, toolbar: settings.toolbar, tab_bottom: settings.tabsBottom, menu_hidden: settings.menuHidden })
+    window.dispatchEvent(new CustomEvent('litedit:sync-menu'))
     refreshPreview()
   })
 }
