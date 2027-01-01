@@ -1,6 +1,6 @@
 [package]
 name = "litedit"
-version = "0.1.0"
+version = "0.1.1"
 description = "LiteEdit — 类 EditPlus 的轻量 Windows 文本编辑器"
 authors = ["zhangyn"]
 edition = "2024"
